@@ -2,3 +2,6 @@ ios/build/
 ios/*.xcodeproj/
 ios/Payload/
 ios/*.ipa
+ios/Frameworks/
+ios/ort/
+ios/ort.nupkg

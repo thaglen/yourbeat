@@ -1,5 +1,4 @@
 import AVFoundation
-import onnxruntime_objc
 
 /// On-device stem separation with HT-Demucs 6-stem (ONNX) via ONNX Runtime.
 /// Splits the song into 7.8 s windows with 25% overlap and triangular overlap-add,
@@ -69,13 +68,12 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
     func separate(songId: String, length: Int64, progress: @escaping (Phase) -> Void) throws -> Result {
         let t0 = Date()
         progress(.loading)
-        let env = try ORTEnv(loggingLevel: .warning)
-        let opts = try ORTSessionOptions()
-        try opts.setIntraOpNumThreads(Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 1))))
-        try opts.setGraphOptimizationLevel(.all)
-        let session = try ORTSession(env: env, modelPath: Paths.model.path, sessionOptions: opts)
-        let inName = try session.inputNames().first ?? "mix"
-        let outName = try session.outputNames().first ?? "stems"
+        var errBuf = [CChar](repeating: 0, count: 1024)
+        let threads = Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 1)))
+        guard let session = yb_session_create(Paths.model.path, threads, 0, &errBuf, Int32(errBuf.count)) else {
+            throw AudioFileError.readFailed("couldn't start the model: " + String(cString: errBuf))
+        }
+        defer { yb_session_release(session) }
 
         // read the whole song (float, 2 ch) — about 85 MB for 4 minutes
         let src = try AVAudioFile(forReading: Paths.original(songId))
@@ -108,7 +106,8 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         }
         var acc = [Float](repeating: 0, count: 12 * SEG)
         var wsum = [Float](repeating: 0, count: SEG)
-        let inputData = NSMutableData(length: 2 * SEG * 4)!
+        var input = [Float](repeating: 0, count: 2 * SEG)
+        var output = [Float](repeating: 0, count: 12 * SEG)
         let nSeg = max(1, Int(ceil(Double(max(N - SEG, 0)) / Double(STRIDE))) + 1)
         let outBuf = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(SEG))!
         var beat = BeatTracker()
@@ -118,18 +117,18 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
             if cancelled { throw CancellationError() }
             try autoreleasepool {
                 let n = min(SEG, N - off)
-                let inp = inputData.mutableBytes.assumingMemoryBound(to: Float.self)
-                for i in 0..<(2 * SEG) { inp[i] = 0 }
+                for i in 0..<(2 * SEG) { input[i] = 0 }
                 for i in 0..<n {
-                    inp[i] = (L[off + i] - mean) / std
-                    inp[SEG + i] = (R[off + i] - mean) / std
+                    input[i] = (L[off + i] - mean) / std
+                    input[SEG + i] = (R[off + i] - mean) / std
                 }
-                let input = try ORTValue(tensorData: inputData, elementType: .float, shape: [1, 2, NSNumber(value: SEG)])
-                let outputs = try session.run(withInputs: [inName: input], outputNames: [outName], runOptions: nil)
-                guard let out = outputs[outName] else { throw AudioFileError.readFailed("model returned nothing") }
-                let data = try out.tensorData() as Data
-                data.withUnsafeBytes { raw in
-                    let y = raw.bindMemory(to: Float.self)
+                let rc = input.withUnsafeMutableBufferPointer { inp in
+                    output.withUnsafeMutableBufferPointer { out in
+                        yb_session_run(session, inp.baseAddress, Int64(SEG), out.baseAddress, &errBuf, Int32(errBuf.count))
+                    }
+                }
+                if rc != 0 { throw AudioFileError.readFailed("separation failed: " + String(cString: errBuf)) }
+                output.withUnsafeBufferPointer { y in
                     acc.withUnsafeMutableBufferPointer { a in
                         for c in 0..<12 {
                             let base = c * SEG

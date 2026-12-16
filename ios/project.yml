@@ -4,18 +4,17 @@ options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
-packages:
-  onnxruntime:
-    url: https://github.com/microsoft/onnxruntime-swift-package-manager
-    from: "1.20.0"
 targets:
   YourBeat:
     type: application
     platform: iOS
     sources: [YourBeat]
     dependencies:
-      - package: onnxruntime
-        product: onnxruntime
+      - framework: Frameworks/onnxruntime.xcframework
+        embed: false
+      - sdk: CoreML.framework
+      - sdk: Accelerate.framework
+      - sdk: libc++.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.yourbeat.YourBeat
@@ -23,6 +22,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: YourBeat/YourBeat-Bridging-Header.h
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: YourBeat
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

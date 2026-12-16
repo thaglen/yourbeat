@@ -11,6 +11,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Fetch ONNX Runtime (official Microsoft NuGet package)
+        working-directory: ios
+        run: |
+          curl -sSL -o ort.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg
+          echo "a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db  ort.nupkg" | shasum -a 256 -c -
+          unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
+          mkdir -p Frameworks
+          unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+          ls Frameworks
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
