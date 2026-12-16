@@ -85,6 +85,8 @@ struct Song: Codable, Identifiable, Hashable {
     var favorite: Bool? = nil
     var lastOpened: Date? = nil
     var bestScores: [String: Int]? = nil   // game mode: best score per instrument
+    var lyrics: String? = nil
+    var lyricTimes: [Int64]? = nil         // start frame of each lyric line, once synced
     var bpmSource: String? = nil           // "mix" (detected at import), "drums" (after splitting) or "you" (typed or tapped)
 
     var duration: Double { Double(length) / kSampleRate }

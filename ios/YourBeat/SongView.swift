@@ -37,6 +37,9 @@ struct SongView: View {
                                 }
                             }
                         }
+                        LyricsCard(song: song, player: player) { text, times in
+                            update { $0.lyrics = text; $0.lyricTimes = times }
+                        }
                         speedKey(song)
                         loopMarkers(song)
                         metronome(song)
