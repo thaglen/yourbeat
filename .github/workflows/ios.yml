@@ -60,3 +60,29 @@ jobs:
             --notes "Unsigned build for sideloading with Sideloadly. Commit ${GITHUB_SHA::7}." --prerelease
 permissions:
   contents: write
+  test:
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Fetch ONNX Runtime (official Microsoft NuGet package)
+        working-directory: ios
+        run: |
+          curl -sSL -o ort.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg
+          echo "a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db  ort.nupkg" | shasum -a 256 -c -
+          unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
+          mkdir -p Frameworks
+          unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Run tests in the iPhone simulator (real 6-stem split)
+        working-directory: ios
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
+          echo "Simulator $UDID"
+          xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|Test Case|crash|Fatal" test.log | head -80; tail -60 test.log; exit 1)
+          grep -E "Test Case|split took|stem energy|Executed" test.log | head -40

@@ -137,7 +137,8 @@ struct LibraryView: View {
     }
 
     private func openMusicPicker() {
-        MPMediaLibrary.requestAuthorization { status in
+        // @Sendable: the callback arrives on a background queue
+        MPMediaLibrary.requestAuthorization { @Sendable status in
             DispatchQueue.main.async {
                 if status == .authorized { showMusic = true } else { error = "Allow YourBeat to use your Music library in Settings › Privacy & Security › Media & Apple Music." }
             }

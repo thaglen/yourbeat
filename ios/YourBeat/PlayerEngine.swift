@@ -217,7 +217,8 @@ final class PlayerEngine: ObservableObject {
                 let count = max(0, min(length, f.length) - from)
                 if count == 0 { continue }
                 p.scheduleSegment(f, startingFrame: from, frameCount: AVAudioFrameCount(count), at: nil,
-                                  completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                                  completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
+                    // runs on an audio thread, so hop to the main actor
                     guard isRef else { return }
                     Task { @MainActor in
                         guard let self, self.generation == gen else { return }

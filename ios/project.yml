@@ -45,3 +45,26 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""
+  YourBeatTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [YourBeatTests]
+    dependencies:
+      - target: YourBeat
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: app.yourbeat.YourBeatTests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/YourBeat.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/YourBeat"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGNING_ALLOWED: NO
+schemes:
+  YourBeat:
+    build:
+      targets:
+        YourBeat: all
+        YourBeatTests: [test]
+    test:
+      config: Debug
+      targets: [YourBeatTests]

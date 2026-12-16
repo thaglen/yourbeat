@@ -197,8 +197,10 @@ struct SongView: View {
         splitValue = 0
         splitText = "Getting ready…"
         UIApplication.shared.isIdleTimerDisabled = true
-        let report: (Separator.Phase) -> Void = { phase in
-            DispatchQueue.main.async {
+        // @Sendable: called from background threads (download delegate, separation loop).
+        // A plain closure here would be inferred as main-actor isolated and crash when called off the main thread.
+        let report: @Sendable (Separator.Phase) -> Void = { phase in
+            Task { @MainActor in
                 switch phase {
                 case .download(let v):
                     splitValue = v
