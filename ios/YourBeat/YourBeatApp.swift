@@ -81,6 +81,11 @@ struct LibraryView: View {
                     }
                     .onDelete { idx in idx.map { library.songs[$0] }.forEach(library.delete) }
                 }
+                Section {
+                    OtherAudioPicker()
+                } header: { Text("While YourBeat plays") } footer: {
+                    Text("Notification sounds and calls can't be blocked by an app. Turn on a Focus, such as Do Not Disturb, in Control Center for a quiet practice session.")
+                }
                 Section("Getting songs in") {
                     Label("Apple Music streaming songs are copy-protected and can't be used. Songs bought on the iTunes Store, and files you own, work.", systemImage: "info.circle")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -240,5 +245,16 @@ struct RecordView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { _ = rec.stop(); onDone(nil, "") } } }
             .onAppear { if name.isEmpty { name = "Recording " + Date().formatted(date: .abbreviated, time: .shortened) } }
         }
+    }
+}
+
+
+struct OtherAudioPicker: View {
+    @AppStorage("otherAudio") private var otherAudio = PlayerEngine.OtherAudio.silence.rawValue
+    var body: some View {
+        Picker("Other apps' sound", selection: $otherAudio) {
+            ForEach(PlayerEngine.OtherAudio.allCases) { Text($0.label).tag($0.rawValue) }
+        }
+        .onChange(of: otherAudio) { _, _ in PlayerEngine.activateSession() }
     }
 }

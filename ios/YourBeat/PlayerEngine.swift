@@ -43,12 +43,32 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// How YourBeat treats sound from other apps while it plays.
+    enum OtherAudio: String, CaseIterable, Identifiable {
+        case silence, duck, mix
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .silence: return "Silence other apps"
+            case .duck: return "Lower other apps"
+            case .mix: return "Play along with other apps"
+            }
+        }
+        static var current: OtherAudio {
+            OtherAudio(rawValue: UserDefaults.standard.string(forKey: "otherAudio") ?? "") ?? .silence
+        }
+    }
+
     static func activateSession(record: Bool = false) {
         let s = AVAudioSession.sharedInstance()
         if record {
             try? s.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothA2DP])
         } else {
-            try? s.setCategory(.playback, mode: .default, options: [])
+            switch OtherAudio.current {
+            case .silence: try? s.setCategory(.playback, mode: .default, options: [])          // stops other apps' audio
+            case .duck: try? s.setCategory(.playback, mode: .default, options: [.duckOthers])  // turns them down
+            case .mix: try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
         }
         try? s.setActive(true)
     }

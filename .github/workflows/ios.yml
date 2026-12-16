@@ -3,6 +3,9 @@ on:
   push:
     paths: ['ios/**', '.github/workflows/ios.yml']
   workflow_dispatch:
+concurrency:
+  group: ios-build
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: macos-26

@@ -470,6 +470,7 @@ struct SongView: View {
 
     private func songActions(_ s: Song) -> some View {
         Card(title: "Song") {
+            OtherAudioPicker()
             HStack {
                 Button("Rename") { newName = s.name; renaming = true }
                 if s.separated {
