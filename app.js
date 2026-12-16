@@ -1,6 +1,7 @@
 import { db } from './db.js';
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const SR = 44100;
 // Model order is drums, bass, other, vocals, guitar, piano. UI shows them in this order:
 const STEMS = [
@@ -98,6 +99,7 @@ async function showLibrary() {
         <button class="ghost" id="recClose">Close</button>
       </div>
     </div>
+    ${crashNotice()}
     <ul class="songlist">
       ${songs.length ? songs.map((s) => `
         <li data-id="${s.id}">
@@ -122,7 +124,7 @@ async function showLibrary() {
       <h2>Settings</h2>
       <div class="row"><label for="be">Separation engine</label>
         <select id="be">
-          <option value="auto">Automatic</option>
+          <option value="auto">Automatic${IS_IOS ? ' (processor on iPhone and iPad)' : ''}</option>
           <option value="webgpu">Graphics chip (WebGPU, faster)</option>
           <option value="wasm">Processor (slower, uses less memory)</option>
         </select></div>
@@ -145,6 +147,19 @@ async function showLibrary() {
   const w = getWorker();
   w.postMessage({ type: 'modelStatus' });
   $('#delModels').onclick = () => w.postMessage({ type: 'deleteModels' });
+}
+
+function crashNotice() {
+  const raw = localStorage.getItem('yb.splitting');
+  if (!raw) return '';
+  localStorage.removeItem('yb.splitting');
+  let name = 'the song';
+  try { name = '“' + JSON.parse(raw).name + '”'; } catch {}
+  return `<div class="card" style="border-color:var(--danger)">
+    <h2 style="color:var(--danger)">The last split didn't finish</h2>
+    <p class="small">Splitting ${esc(name)} stopped, most likely because the ${IS_IOS ? 'phone' : 'browser'} ran out of memory.
+    Close other apps and try again. If it keeps happening, split the song on a computer, tap <i>Export stem pack</i>, and use <i>Import stem pack</i> here.</p>
+  </div>`;
 }
 
 function peaksOf(i16, n, buckets = 800) {
@@ -253,11 +268,25 @@ function stopRecording(save) {
   a && a.classList.remove('hidden'); b && b.classList.add('hidden');
 }
 
+// Stems are stored either whole (array of 6 Int16Array) or in pieces written during the split.
+async function loadStems(id, length) {
+  const v = await db.getAudio(id + ':stems');
+  if (!v) return null;
+  if (Array.isArray(v)) return v;
+  const stems = Array.from({ length: 6 }, () => new Int16Array(length * 2));
+  for (let c = 0; c < v.chunks; c++) {
+    const piece = await db.getAudio(`${id}:stemchunk:${c}`);
+    if (!piece) throw new Error('Missing part of the stems. Try Split again.');
+    for (let k = 0; k < 6; k++) stems[k].set(piece.stems[k], piece.off * 2);
+  }
+  return stems;
+}
+
 // ---------- stem pack (export/import) ----------
 const MAGIC = 'YBEAT1\0\0';
 async function exportPack() {
   const s = cur.song;
-  const stems = await db.getAudio(s.id + ':stems');
+  const stems = await loadStems(s.id, s.length);
   if (!stems) return toast('Split the song first');
   const header = { v: 1, name: s.name, sr: SR, length: s.length, bpm: s.bpm, beatOffset: s.beatOffset,
     beatsPerBar: s.beatsPerBar, markers: s.markers, mixes: s.mixes, peaks: s.peaks, order: 'drums,bass,other,vocals,guitar,piano' };
@@ -320,8 +349,9 @@ async function startSplit() {
   cur.splitting = true;
   setSplitUI(true, 0, 'Getting ready…');
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
-  getWorker().postMessage({ type: 'separate', audio: orig.buffer, length: s.length,
-    backend: localStorage.getItem('yb.backend') || 'auto' }, [orig.buffer]);
+  localStorage.setItem('yb.splitting', JSON.stringify({ id: s.id, name: s.name, at: Date.now() }));
+  getWorker().postMessage({ type: 'separate', songId: s.id, audio: orig.buffer, length: s.length,
+    backend: localStorage.getItem('yb.backend') || 'auto', lowMemory: IS_IOS || localStorage.getItem('yb.lowmem') === '1' }, [orig.buffer]);
 }
 
 function releaseWake() { try { wakeLock?.release(); } catch {} wakeLock = null; }
@@ -339,6 +369,7 @@ async function onWorkerMsg(m) {
   if (m.type === 'progress') { setSplitUI(true, m.value, m.text); return; }
   if (m.type === 'error') {
     releaseWake();
+    localStorage.removeItem('yb.splitting');
     if (cur) cur.splitting = false;
     setSplitUI(false);
     toast(m.message === 'Cancelled' ? 'Split cancelled' : 'Split failed: ' + m.message, 8000);
@@ -346,10 +377,12 @@ async function onWorkerMsg(m) {
   }
   if (m.type === 'done') {
     releaseWake();
-    const stems = m.stems.map((b) => new Int16Array(b));
+    localStorage.removeItem('yb.splitting');
+    // free the model's memory before loading the stems
+    worker.terminate(); worker = null;
     const song = cur && cur.splitting ? cur.song : null;
     if (!song) return;
-    await db.putAudio(song.id + ':stems', stems);
+    await db.putAudio(song.id + ':stems', { chunked: true, chunks: m.chunks });
     song.separated = true;
     if (m.beat && !song.bpm) { song.bpm = m.beat.bpm; song.beatOffset = m.beat.offset; }
     await db.putSong(song);
@@ -384,7 +417,10 @@ async function openSong(id, startPos = 0) {
   renderSong();
   await engine();
   const orig = await db.getAudio(id + ':orig');
-  const stems = song.separated ? await db.getAudio(id + ':stems') : null;
+  let stems = null;
+  if (song.separated) {
+    try { stems = await loadStems(id, song.length); } catch (err) { toast(err.message, 6000); }
+  }
   const tracks = stems ? stems.map((a) => a.buffer) : [orig.buffer];
   send({ type: 'load', tracks, length: song.length, pos: startPos, gains: stems ? gains(song.state) : [1] }, tracks);
   pushSettings();

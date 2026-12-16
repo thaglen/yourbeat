@@ -1,5 +1,6 @@
 // YourBeat stem separation worker: HT-Demucs 6-stem via onnxruntime-web.
 import * as ort from './vendor/ort/ort.webgpu.min.mjs';
+import { db } from './db.js';
 
 const SEG = 343980;                 // model window (7.8 s at 44.1 kHz)
 const STRIDE = Math.round(SEG * 0.75);
@@ -30,6 +31,7 @@ self.onmessage = async (e) => {
   if (m.type === 'deleteModels') { await caches.delete(CACHE); post({ type: 'modelStatus', cached: [] }); return; }
   if (m.type === 'separate') {
     cancelled = false;
+    beatReset();
     try {
       await separate(m);
     } catch (err) {
@@ -94,25 +96,34 @@ async function loadModelBytes(key) {
   return bytes;
 }
 
-async function createSession(backend) {
-  const bytes = await loadModelBytes(backend);
+async function createSession(backend, lowMemory) {
+  let bytes = await loadModelBytes(backend);
   post({ type: 'progress', phase: 'load', value: 0, text: 'Starting the separation model…' });
   const opts = { executionProviders: [backend === 'webgpu' ? 'webgpu' : 'wasm'], graphOptimizationLevel: 'all' };
-  return ort.InferenceSession.create(bytes, opts);
+  if (lowMemory) {
+    // Keep fp16 weights as they are (no folding into fp32 copies) and avoid the memory arena.
+    opts.graphOptimizationLevel = 'disabled';
+    opts.enableCpuMemArena = false;
+    opts.enableMemPattern = false;
+  }
+  const session = await ort.InferenceSession.create(bytes, opts);
+  bytes = null;
+  return session;
 }
 
-async function separate({ audio, length, backend: wanted }) {
+async function separate({ songId, audio, length, backend: wanted, lowMemory }) {
   const src = new Int16Array(audio); // interleaved stereo
   const N = length;
-  let backend = wanted && wanted !== 'auto' ? wanted : ((await hasWebGPU()) ? 'webgpu' : 'wasm');
+  let backend = wanted && wanted !== 'auto' ? wanted
+    : lowMemory ? 'wasm' : ((await hasWebGPU()) ? 'webgpu' : 'wasm');
   let session;
   try {
-    session = await createSession(backend);
+    session = await createSession(backend, lowMemory);
   } catch (err) {
     if (backend !== 'webgpu' || cancelled) throw err;
     post({ type: 'log', message: 'WebGPU failed, using CPU: ' + err });
     backend = 'wasm';
-    session = await createSession(backend);
+    session = await createSession(backend, lowMemory);
   }
   post({ type: 'backend', backend, threads: ort.env.wasm.numThreads });
   const inName = session.inputNames[0];
@@ -129,7 +140,6 @@ async function separate({ audio, length, backend: wanted }) {
   const half = SEG >> 1;
   for (let i = 0; i < SEG; i++) W[i] = (i < half ? i + 1 : SEG - i) / half;
 
-  const stems = MODEL_STEMS.map(() => new Int16Array(N * 2));
   const acc = new Float32Array(12 * SEG);
   const wsum = new Float32Array(SEG);
   const input = new Float32Array(2 * SEG);
@@ -156,17 +166,22 @@ async function separate({ audio, length, backend: wanted }) {
     // finalise samples no later segment will touch
     const last = s === nSeg - 1;
     const fin = last ? n : Math.min(STRIDE, n);
+    const chunk = [];
     for (let st = 0; st < 6; st++) {
-      const out = stems[st];
+      const out = new Int16Array(fin * 2);
       for (let ch = 0; ch < 2; ch++) {
         const a = (st * 2 + ch) * SEG;
         for (let i = 0; i < fin; i++) {
           let v = (acc[a + i] / wsum[i]) * std + mean / 6;
           v = v * 32767;
-          out[2 * (off + i) + ch] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+          out[2 * i + ch] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
         }
       }
+      chunk.push(out);
     }
+    // save this piece straight to storage so the whole song never sits in memory twice
+    await db.putAudio(`${songId}:stemchunk:${s}`, { off, n: fin, stems: chunk });
+    beatFeed(chunk[0], fin);
     if (!last) {
       for (let c = 0; c < 12; c++) {
         const a = c * SEG;
@@ -183,9 +198,23 @@ async function separate({ audio, length, backend: wanted }) {
   }
   await session.release?.();
 
-  const beat = estimateBeat(stems[0], N);
-  post({ type: 'done', backend, stems: stems.map((s) => s.buffer), order: MODEL_STEMS, beat,
-    seconds: (performance.now() - t0) / 1000 }, stems.map((s) => s.buffer));
+  const beat = estimateBeatFromEnv(beatEnv);
+  post({ type: 'done', backend, chunks: nSeg, order: MODEL_STEMS, beat, seconds: (performance.now() - t0) / 1000 });
+}
+
+// onset envelope collected piece by piece from the drum stem (10 ms frames)
+let beatEnv = [], beatPrev = 0, beatCarry = 0, beatAccE = 0;
+function beatReset() { beatEnv = []; beatPrev = 0; beatCarry = 0; beatAccE = 0; }
+function beatFeed(drums, n) {
+  for (let i = 0; i < n; i++) {
+    const v = drums[2 * i] + drums[2 * i + 1];
+    beatAccE += v * v;
+    if (++beatCarry === 441) {
+      const e = Math.log1p(beatAccE / 441 / 1e5);
+      beatEnv.push(Math.max(0, e - beatPrev));
+      beatPrev = e; beatCarry = 0; beatAccE = 0;
+    }
+  }
 }
 
 function fmtTime(s) {
@@ -195,19 +224,11 @@ function fmtTime(s) {
 }
 
 // Tempo and first-beat estimate from the drum stem (onset autocorrelation).
-export function estimateBeat(drums, N) {
+export function estimateBeatFromEnv(envIn) {
   const HOP = 441; // 10 ms
-  const F = Math.floor(N / HOP);
+  const F = envIn.length;
   if (F < 400) return null;
-  const env = new Float32Array(F);
-  let prev = 0;
-  for (let f = 0; f < F; f++) {
-    let e = 0;
-    for (let i = f * HOP; i < (f + 1) * HOP; i++) { const v = drums[2 * i] + drums[2 * i + 1]; e += v * v; }
-    e = Math.log1p(e / HOP / 1e5);
-    env[f] = Math.max(0, e - prev);
-    prev = e;
-  }
+  const env = Float32Array.from(envIn);
   let m = 0; for (let f = 0; f < F; f++) m += env[f]; m /= F;
   for (let f = 0; f < F; f++) env[f] -= m;
   const minLag = 30, maxLag = 100; // 200..60 BPM
