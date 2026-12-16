@@ -19,8 +19,10 @@ struct ModelSpec {
 
     /// Peak memory each model needs while splitting (measured in the simulator, plus margin).
     var neededBytes: UInt64 { self.file == ModelSpec.full.file ? ModelSpec.fullNeed : ModelSpec.liteNeed }
-    static let fullNeed: UInt64 = 2_200 * 1_048_576
-    static let liteNeed: UInt64 = 1_400 * 1_048_576
+    // Simulator peaks were 2.0 GB (full) and 1.1 GB (lite); a real iPhone used about 1.35x the
+    // simulator figure for the original model, so leave that much headroom.
+    static let fullNeed: UInt64 = 3_000 * 1_048_576
+    static let liteNeed: UInt64 = 1_600 * 1_048_576
 
     /// Picks the best model that fits in the memory iOS lets this app use right now.
     static func choose() -> ModelSpec {

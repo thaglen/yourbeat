@@ -193,6 +193,8 @@ struct SongView: View {
         player.pause()
         let sep = Separator()
         separator = sep
+        // if iOS kills the app mid-split, the next launch sees this and switches to the low-memory model
+        UserDefaults.standard.set(sep.spec.file, forKey: "splitInProgress")
         splitting = true
         splitValue = 0
         splitText = "Getting ready…"
@@ -218,6 +220,7 @@ struct SongView: View {
                 try await sep.ensureModel(progress: report)
                 let r = try sep.separate(songId: id, length: length, progress: report)
                 await MainActor.run {
+                    UserDefaults.standard.removeObject(forKey: "splitInProgress")
                     UIApplication.shared.isIdleTimerDisabled = false
                     splitting = false
                     update { song in
@@ -232,6 +235,7 @@ struct SongView: View {
                 }
             } catch {
                 await MainActor.run {
+                    UserDefaults.standard.removeObject(forKey: "splitInProgress")
                     UIApplication.shared.isIdleTimerDisabled = false
                     splitting = false
                     alert = error is CancellationError ? "Split cancelled." : "Split failed: \(error.localizedDescription)"

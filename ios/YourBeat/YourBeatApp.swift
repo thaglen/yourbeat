@@ -94,6 +94,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("YourBeat")
+            .onAppear(perform: checkInterruptedSplit)
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -133,6 +134,19 @@ struct LibraryView: View {
             .alert("Couldn't import", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(error ?? "") }
+        }
+    }
+
+    /// A split that was still marked as running at launch means iOS stopped the app, almost always for memory.
+    private func checkInterruptedSplit() {
+        let d = UserDefaults.standard
+        guard let file = d.string(forKey: "splitInProgress") else { return }
+        d.removeObject(forKey: "splitInProgress")
+        if file == ModelSpec.full.file {
+            d.set(true, forKey: "forceLiteModel")
+            error = "The last split was stopped by iOS because it needed more memory than this iPhone allows. YourBeat will now use its low-memory mode, which splits in shorter pieces. Try the split again."
+        } else {
+            error = "The last split was stopped by iOS, probably for memory. Close other apps and try again, or split on a computer and import a stem pack."
         }
     }
 
