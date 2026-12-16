@@ -1,6 +1,6 @@
 import { db } from './db.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const SR = 44100;
 // Model order is drums, bass, other, vocals, guitar, piano. UI shows them in this order:
 const STEMS = [

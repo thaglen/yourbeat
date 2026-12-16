@@ -11,6 +11,8 @@ A practice tool for musicians that runs as a web app on iPhone, iPad and compute
 - Saved mixes per song.
 - Export and import stem packs (`.yourbeat`) to split on a computer and practice on the phone.
 
+Live at https://thaglen.github.io/yourbeat/
+
 ## Install on iPhone
 Open the site in Safari, tap **Share → Add to Home Screen**, then open YourBeat from the Home Screen.
 
