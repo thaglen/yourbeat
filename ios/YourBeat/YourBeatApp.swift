@@ -51,6 +51,38 @@ struct LibraryView: View {
     @State private var showRecord = false
     @State private var busy: String? = nil
     @State private var error: String? = nil
+    @State private var search = ""
+    @AppStorage("librarySort") private var sort = LibrarySort.added.rawValue
+    @State private var filter = LibraryFilter.all
+    @State private var editing: Song? = nil
+    @State private var newFolderFor: String? = nil
+    @State private var newFolderName = ""
+
+    private var visibleSongs: [Song] {
+        var list = library.songs
+        switch filter {
+        case .all: break
+        case .favorites: list = list.filter { $0.isFavorite }
+        case .split: list = list.filter { $0.separated }
+        case .notSplit: list = list.filter { !$0.separated }
+        case .folder(let f): list = list.filter { $0.folder == f }
+        }
+        let q = search.trimmingCharacters(in: .whitespaces)
+        if !q.isEmpty {
+            list = list.filter { s in
+                [s.name, s.artist ?? "", s.folder ?? ""].contains { $0.localizedCaseInsensitiveContains(q) }
+            }
+        }
+        let byName: (String, String) -> Bool = { $0.localizedStandardCompare($1) == .orderedAscending }
+        switch LibrarySort(rawValue: sort) ?? .added {
+        case .added: list.sort { $0.createdAt > $1.createdAt }
+        case .opened: list.sort { ($0.lastOpened ?? $0.createdAt) > ($1.lastOpened ?? $1.createdAt) }
+        case .name: list.sort { byName($0.name, $1.name) }
+        case .artist: list.sort { ($0.artist ?? "~") == ($1.artist ?? "~") ? byName($0.name, $1.name) : byName($0.artist ?? "~", $1.artist ?? "~") }
+        case .bpm: list.sort { ($0.bpm ?? 999) < ($1.bpm ?? 999) }
+        }
+        return list
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -61,30 +93,48 @@ struct LibraryView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Section {
-                    ForEach(library.songs) { s in
-                        NavigationLink(value: s.id) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(s.name).font(.headline).lineLimit(1)
-                                    Text(formatTime(s.duration) + (s.bpm.map { " · \(Int($0.rounded())) BPM" } ?? ""))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(s.separated ? "6 stems" : "not split")
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(Capsule().fill(s.separated ? Color.green.opacity(0.18) : Color.gray.opacity(0.2)))
-                                    .foregroundStyle(s.separated ? .green : .secondary)
-                            }
-                        }
+                if !library.songs.isEmpty {
+                    Section {
+                        LibraryFilterBar(filter: $filter, folders: library.folders)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                            .listRowBackground(Color.clear)
                     }
-                    .onDelete { idx in idx.map { library.songs[$0] }.forEach(library.delete) }
+                }
+                Section {
+                    ForEach(visibleSongs) { s in
+                        NavigationLink(value: s.id) { SongRow(song: s) }
+                            .swipeActions(edge: .leading) {
+                                Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
+                                    Image(systemName: s.isFavorite ? "star.slash" : "star.fill")
+                                }.tint(.yellow)
+                            }
+                            .contextMenu {
+                                Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
+                                    Label(s.isFavorite ? "Remove from favorites" : "Add to favorites", systemImage: "star")
+                                }
+                                Menu {
+                                    ForEach(library.folders, id: \.self) { f in
+                                        Button(f) { library.edit(s.id) { $0.folder = f } }
+                                    }
+                                    Button { newFolderFor = s.id; newFolderName = "" } label: { Label("New folder…", systemImage: "folder.badge.plus") }
+                                    if s.folder != nil { Button("Remove from folder") { library.edit(s.id) { $0.folder = nil } } }
+                                } label: { Label("Move to folder", systemImage: "folder") }
+                                Button { editing = s } label: { Label("Edit name and artist", systemImage: "pencil") }
+                                Button(role: .destructive) { library.delete(s) } label: { Label("Delete", systemImage: "trash") }
+                            }
+                    }
+                    .onDelete { idx in idx.map { visibleSongs[$0] }.forEach(library.delete) }
+                } footer: {
+                    if !library.songs.isEmpty && visibleSongs.isEmpty {
+                        Text(search.isEmpty ? "No songs here yet." : "No songs match \"\(search)\".")
+                    } else if !library.songs.isEmpty {
+                        Text("Swipe right to favorite. Touch and hold a song to move it to a folder or edit its artist.")
+                    }
                 }
                 Section {
                     OtherAudioPicker()
                 } header: { Text("While YourBeat plays") } footer: {
-                    Text("Notification sounds and calls can't be blocked by an app. Turn on a Focus, such as Do Not Disturb, in Control Center for a quiet practice session.")
+                    Text("Music keeps playing when the phone locks, and you can pause or skip from the Lock Screen. Notification sounds and calls can't be blocked by an app. Turn on a Focus, such as Do Not Disturb, in Control Center for a quiet practice session.")
                 }
                 Section {
                     SplitModePicker()
@@ -105,9 +155,32 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("YourBeat")
+            .searchable(text: $search, prompt: "Search songs, artists, folders")
+            .sheet(item: $editing) { s in
+                SongDetailsSheet(song: s) { name, artist in
+                    library.edit(s.id) { $0.name = name; $0.artist = artist.isEmpty ? nil : artist }
+                    editing = nil
+                }
+            }
+            .alert("New folder", isPresented: Binding(get: { newFolderFor != nil }, set: { if !$0 { newFolderFor = nil } })) {
+                TextField("Folder name, such as Setlist or Learning", text: $newFolderName)
+                Button("Create") {
+                    let n = newFolderName.trimmingCharacters(in: .whitespaces)
+                    if let id = newFolderFor, !n.isEmpty { library.edit(id) { $0.folder = n } }
+                    newFolderFor = nil
+                }
+                Button("Cancel", role: .cancel) { newFolderFor = nil }
+            }
             .onAppear(perform: checkInterruptedSplit)
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Picker("Sort by", selection: $sort) {
+                            ForEach(LibrarySort.allCases) { Text($0.label).tag($0.rawValue) }
+                        }
+                    } label: { Image(systemName: "arrow.up.arrow.down.circle") }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { importingPack = false; showImporter = true } label: { Label("Import from Files", systemImage: "folder") }
@@ -175,14 +248,14 @@ struct LibraryView: View {
             error = AudioFileError.protected.localizedDescription
             return
         }
-        importURL(url, name: item.title ?? "Song", scoped: false)
+        importURL(url, name: item.title ?? "Song", artist: item.artist, scoped: false)
     }
 
     private func importFile(_ url: URL) {
         importURL(url, name: url.deletingPathExtension().lastPathComponent, scoped: true)
     }
 
-    private func importURL(_ url: URL, name: String, scoped: Bool) {
+    private func importURL(_ url: URL, name: String, artist: String? = nil, scoped: Bool) {
         let id = UUID().uuidString
         busy = "Importing \(name)…"
         Task {
@@ -191,7 +264,9 @@ struct LibraryView: View {
             do {
                 try FileManager.default.createDirectory(at: Paths.dir(id), withIntermediateDirectories: true)
                 let (len, peaks) = try await AudioImporter.importAudio(from: url, to: Paths.original(id))
-                let song = Song(id: id, name: name, createdAt: Date(), length: len, peaks: peaks)
+                var song = Song(id: id, name: name, createdAt: Date(), length: len, peaks: peaks)
+                song.artist = artist
+                if case .folder(let f) = filter { song.folder = f }  // new songs go in the folder being viewed
                 library.save(song)
                 busy = nil
                 path.append(id)
@@ -277,11 +352,14 @@ struct RecordView: View {
 
 struct OtherAudioPicker: View {
     @AppStorage("otherAudio") private var otherAudio = PlayerEngine.OtherAudio.silence.rawValue
+    @AppStorage("keepScreenOn") private var keepScreenOn = true
     var body: some View {
         Picker("Other apps' sound", selection: $otherAudio) {
             ForEach(PlayerEngine.OtherAudio.allCases) { Text($0.label).tag($0.rawValue) }
         }
         .onChange(of: otherAudio) { _, _ in PlayerEngine.activateSession() }
+        Toggle("Keep screen on while playing", isOn: $keepScreenOn)
+            .onChange(of: keepScreenOn) { _, _ in PlayerEngine.updateIdleTimer(playing: PlayerEngine.isAnyPlaying) }
     }
 }
 
@@ -293,5 +371,114 @@ struct SplitModePicker: View {
         }
         .onChange(of: mode) { _, m in UserDefaults.standard.set(m.rawValue, forKey: SplitMode.key) }
         .onAppear { mode = SplitMode.current }
+    }
+}
+
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case added, opened, name, artist, bpm
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .added: return "Recently added"
+        case .opened: return "Recently opened"
+        case .name: return "Name"
+        case .artist: return "Artist"
+        case .bpm: return "Tempo (BPM)"
+        }
+    }
+}
+
+enum LibraryFilter: Hashable {
+    case all, favorites, split, notSplit, folder(String)
+    var label: String {
+        switch self {
+        case .all: return "All"
+        case .favorites: return "Favorites"
+        case .split: return "Split"
+        case .notSplit: return "Not split"
+        case .folder(let f): return f
+        }
+    }
+    var icon: String? {
+        switch self {
+        case .favorites: return "star.fill"
+        case .folder: return "folder"
+        default: return nil
+        }
+    }
+}
+
+struct LibraryFilterBar: View {
+    @Binding var filter: LibraryFilter
+    let folders: [String]
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach([LibraryFilter.all, .favorites, .split, .notSplit] + folders.map { .folder($0) }, id: \.self) { f in
+                    Button { filter = f } label: {
+                        HStack(spacing: 4) {
+                            if let i = f.icon { Image(systemName: i).font(.caption2) }
+                            Text(f.label).lineLimit(1)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Capsule().fill(filter == f ? Color.accentOrange : Color.panel))
+                        .foregroundStyle(filter == f ? Color.black : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .onChange(of: folders) { _, fs in if case .folder(let f) = filter, !fs.contains(f) { filter = .all } }
+    }
+}
+
+struct SongRow: View {
+    let song: Song
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    if song.isFavorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
+                    Text(song.name).font(.headline).lineLimit(1)
+                }
+                Text(([song.artist, formatTime(song.duration), song.bpm.map { "\(Int($0.rounded())) BPM" }, song.folder].compactMap { $0 }).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(song.separated ? "6 stems" : "not split")
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(song.separated ? Color.green.opacity(0.18) : Color.gray.opacity(0.2)))
+                .foregroundStyle(song.separated ? .green : .secondary)
+        }
+    }
+}
+
+struct SongDetailsSheet: View {
+    let song: Song
+    var onSave: (String, String) -> Void
+    @State private var name = ""
+    @State private var artist = ""
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Song name", text: $name)
+                TextField("Artist", text: $artist)
+            }
+            .navigationTitle("Edit song")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { onSave(name.trimmingCharacters(in: .whitespaces), artist.trimmingCharacters(in: .whitespaces)) }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear { name = song.name; artist = song.artist ?? "" }
+        }
+        .presentationDetents([.medium])
     }
 }

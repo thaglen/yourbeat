@@ -1,11 +1,15 @@
 import AVFoundation
 import Combine
+import MediaPlayer
+import UIKit
 
 /// Plays the original or the 6 stems in sync, with per-stem volume, high-quality
 /// time-stretch and pitch shift (AVAudioUnitTimePitch), A-B looping, a click track and count-in.
 @MainActor
 final class PlayerEngine: ObservableObject {
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false { didSet { if isPlaying != oldValue { playingChanged() } } }
+    /// Song name shown on the Lock Screen and in Control Center.
+    var title = "YourBeat"
     @Published private(set) var inCountIn = false
 
     private let engine = AVAudioEngine()
@@ -26,6 +30,24 @@ final class PlayerEngine: ObservableObject {
     private var clickVolume: Float = 0
     private var loop: (a: Int64, b: Int64)? = nil
 
+    /// What played when, in host-clock seconds, so game mode can line the mic up with the song.
+    struct PlaySegment {
+        let hostSec: Double
+        let startFrame: Int64
+        let leadFrames: Int64
+        let rate: Double
+        let loop: (a: Int64, b: Int64)?
+        let stopped: Bool
+    }
+    private(set) var timeline: [PlaySegment] = []
+    private func mark(_ seg: PlaySegment) {
+        timeline.append(seg)
+        if timeline.count > 400 { timeline.removeFirst(timeline.count - 400) }
+    }
+    static var nowSec: Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
+    var rate: Double { Double(timePitch.rate) }
+    var semitones: Int { Int((timePitch.pitch / 100).rounded()) }
+
     init() {
         engine.attach(mix)
         engine.attach(timePitch)
@@ -40,6 +62,70 @@ final class PlayerEngine: ObservableObject {
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
             if type == .began { Task { @MainActor in self?.pause() } }
+        }
+        setUpRemoteCommands()
+    }
+
+    // MARK: - Lock Screen, Control Center and screen lock
+
+    /// "Keep screen on while playing" setting (on by default).
+    static var keepScreenOn: Bool { UserDefaults.standard.object(forKey: "keepScreenOn") as? Bool ?? true }
+    /// Set while a split runs, so the screen stays on for that too.
+    static var splitKeepsScreenOn = false { didSet { MainActor.assumeIsolated { PlayerEngine.updateIdleTimer(playing: shared?.isPlaying ?? false) } } }
+    private static weak var shared: PlayerEngine?
+    static var isAnyPlaying: Bool { shared?.isPlaying ?? false }
+
+    static func updateIdleTimer(playing: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = splitKeepsScreenOn || (playing && keepScreenOn)
+    }
+
+    private func playingChanged() {
+        PlayerEngine.updateIdleTimer(playing: isPlaying)
+        updateNowPlaying()
+    }
+
+    func updateNowPlaying() {
+        guard !players.isEmpty else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: "YourBeat",
+            MPMediaItemPropertyPlaybackDuration: Double(length) / kSampleRate,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentFrame) / kSampleRate,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(timePitch.rate) : 0,
+        ]
+    }
+
+    private func setUpRemoteCommands() {
+        PlayerEngine.shared = self
+        let c = MPRemoteCommandCenter.shared()
+        // one song screen at a time: drop handlers left by an earlier one
+        for cmd in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.skipBackwardCommand, c.skipForwardCommand, c.changePlaybackPositionCommand] {
+            cmd.removeTarget(nil)
+        }
+        c.playCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { self?.play(countIn: nil) }; return .success
+        }
+        c.pauseCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { self?.pause() }; return .success
+        }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; if self.isPlaying { self.pause() } else { self.play(countIn: nil) } }
+            return .success
+        }
+        c.skipBackwardCommand.preferredIntervals = [5]
+        c.skipForwardCommand.preferredIntervals = [5]
+        c.skipBackwardCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; self.seek(to: self.currentFrame - Int64(5 * kSampleRate)) }
+            return .success
+        }
+        c.skipForwardCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; self.seek(to: self.currentFrame + Int64(5 * kSampleRate)) }
+            return .success
+        }
+        c.changePlaybackPositionCommand.addTarget { [weak self] e in
+            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            MainActor.assumeIsolated { self?.seek(to: Int64(e.positionTime * kSampleRate)) }
+            return .success
         }
     }
 
@@ -59,9 +145,16 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// Set while game mode listens through the mic, so playback keeps the mic open.
+    static var gameListening = false
+
     static func activateSession(record: Bool = false) {
         let s = AVAudioSession.sharedInstance()
-        if record {
+        if gameListening {
+            if s.category != .playAndRecord || s.mode != .default {
+                try? s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            }
+        } else if record {
             try? s.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothA2DP])
         } else {
             switch OtherAudio.current {
@@ -118,7 +211,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     func setClickVolume(_ v: Float) { clickVolume = v; clickPlayer?.volume = v }
-    func setTempo(_ t: Double) { timePitch.rate = Float(t) }
+    func setTempo(_ t: Double) {
+        let pos = currentFrame
+        timePitch.rate = Float(t)
+        if isPlaying { mark(PlaySegment(hostSec: PlayerEngine.nowSec, startFrame: pos, leadFrames: 0, rate: t, loop: loop, stopped: false)) }
+        updateNowPlaying()
+    }
     func setSemitones(_ s: Int) { timePitch.pitch = Float(s * 100) }
 
     func setLoop(_ l: (Int64, Int64)?) {
@@ -167,11 +265,13 @@ final class PlayerEngine: ObservableObject {
     func seek(to frame: Int64) {
         let f = min(max(0, frame), length)
         if isPlaying { start(from: f, countIn: nil) } else { pausedFrame = f }
+        updateNowPlaying()
     }
 
     // MARK: - scheduling
 
     private func stopNodes() {
+        if isPlaying { mark(PlaySegment(hostSec: PlayerEngine.nowSec, startFrame: 0, leadFrames: 0, rate: 0, loop: nil, stopped: true)) }
         generation += 1
         for p in players { p.stop() }
         clickPlayer?.stop()
@@ -231,7 +331,10 @@ final class PlayerEngine: ObservableObject {
         let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08))
         for (p, _) in all { p.play(at: when) }
         if leadFrames > 0 { countInNode.play(at: when) }
+        mark(PlaySegment(hostSec: AVAudioTime.seconds(forHostTime: when.hostTime), startFrame: from, leadFrames: leadFrames,
+                         rate: rate, loop: loop.flatMap { from < $0.b ? $0 : nil }, stopped: false))
         isPlaying = true
+        updateNowPlaying()
     }
 
     private func readBuffer(_ f: AVAudioFile, from: Int64, count: Int64) -> AVAudioPCMBuffer? {

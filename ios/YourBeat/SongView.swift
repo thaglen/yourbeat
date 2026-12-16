@@ -27,6 +27,15 @@ struct SongView: View {
                         transport(song)
                         if !song.separated || splitting { splitCard(song) }
                         if song.separated && !splitting { mixer(song) }
+                        if song.separated && !splitting {
+                            GameCard(song: song, player: player) { stem, score in
+                                update { s in
+                                    var b = s.bestScores ?? [:]
+                                    if score > (b[stem.name] ?? -1) { b[stem.name] = score }
+                                    s.bestScores = b
+                                }
+                            }
+                        }
                         speedKey(song)
                         loopMarkers(song)
                         metronome(song)
@@ -67,7 +76,9 @@ struct SongView: View {
     // MARK: - setup & state
 
     private func setup() {
-        guard song == nil, let s = library.song(songId) else { return }
+        guard song == nil, var s = library.song(songId) else { return }
+        s.lastOpened = Date()
+        library.save(s)
         song = s
         loadTracks(s, at: 0)
     }
@@ -78,7 +89,9 @@ struct SongView: View {
         if let bpm = s.bpm, !FileManager.default.fileExists(atPath: Paths.click(s.id).path) {
             try? ClickTrack.write(to: Paths.click(s.id), length: s.length, bpm: bpm, offset: s.beatOffset, beatsPerBar: s.beatsPerBar)
         }
+        player.title = s.name
         player.load(trackURLs: urls, clickURL: click, length: s.length, startAt: frame)
+        player.updateNowPlaying()
         applyAll(s)
     }
 
@@ -200,7 +213,7 @@ struct SongView: View {
         splitting = true
         splitValue = 0
         splitText = "Getting ready…"
-        UIApplication.shared.isIdleTimerDisabled = true
+        PlayerEngine.splitKeepsScreenOn = true
         // @Sendable: called from background threads (download delegate, separation loop).
         // A plain closure here would be inferred as main-actor isolated and crash when called off the main thread.
         let report: @Sendable (Separator.Phase) -> Void = { phase in
@@ -223,7 +236,7 @@ struct SongView: View {
                 let r = try sep.separate(songId: id, length: length, progress: report)
                 await MainActor.run {
                     UserDefaults.standard.removeObject(forKey: "splitInProgress")
-                    UIApplication.shared.isIdleTimerDisabled = false
+                    PlayerEngine.splitKeepsScreenOn = false
                     splitting = false
                     update { song in
                         song.separated = true
@@ -239,7 +252,7 @@ struct SongView: View {
                 SplitLog.add("Stopped with an error: \(error.localizedDescription)")
                 await MainActor.run {
                     UserDefaults.standard.removeObject(forKey: "splitInProgress")
-                    UIApplication.shared.isIdleTimerDisabled = false
+                    PlayerEngine.splitKeepsScreenOn = false
                     splitting = false
                     alert = error is CancellationError ? "Split cancelled." : "Split failed: \(error.localizedDescription)"
                 }

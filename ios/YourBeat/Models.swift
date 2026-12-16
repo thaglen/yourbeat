@@ -79,8 +79,15 @@ struct Song: Codable, Identifiable, Hashable {
     var markers: [Marker] = []
     var mixes: [SavedMix] = []
     var state = MixState()
+    // library organization (optional so songs saved by older builds still load)
+    var artist: String? = nil
+    var folder: String? = nil
+    var favorite: Bool? = nil
+    var lastOpened: Date? = nil
+    var bestScores: [String: Int]? = nil   // game mode: best score per instrument
 
     var duration: Double { Double(length) / kSampleRate }
+    var isFavorite: Bool { favorite ?? false }
 }
 
 enum Paths {
@@ -137,4 +144,15 @@ final class Library: ObservableObject {
     }
 
     func song(_ id: String) -> Song? { songs.first { $0.id == id } }
+
+    /// Folder names in use, sorted.
+    var folders: [String] {
+        Array(Set(songs.compactMap { $0.folder }.filter { !$0.isEmpty })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func edit(_ id: String, _ change: (inout Song) -> Void) {
+        guard var s = song(id) else { return }
+        change(&s)
+        save(s)
+    }
 }
