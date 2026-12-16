@@ -1,0 +1,30 @@
+name: Export separation models
+on:
+  push:
+    paths: ['tools/export_models.py', '.github/workflows/models.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install exporter
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.4.1" "torchaudio==2.4.1"
+          pip install "demucs-onnx[export]==0.3.5" onnxruntime
+      - name: Export (7.8 s and 3.9 s windows, chunked attention)
+        run: python tools/export_models.py models 7.8 3.9
+      - name: Publish to the "models-v1" release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd models && sha256sum *.onnx | tee SHA256SUMS
+          gh release delete models-v1 --yes --cleanup-tag || true
+          gh release create models-v1 *.onnx SHA256SUMS --title "Separation models v1" \
+            --notes "HT-Demucs 6-stem (MIT, Meta AI) exported to ONNX with chunked attention for lower memory. Built by tools/export_models.py at ${GITHUB_SHA::7}." --prerelease
