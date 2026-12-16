@@ -1,6 +1,6 @@
 // YourBeat service worker: offline app shell + cross-origin isolation headers
 // (needed for multi-threaded CPU separation via SharedArrayBuffer).
-const SHELL = 'yourbeat-shell-v3';
+const SHELL = 'yourbeat-shell-v4';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'db.js', 'player.worklet.js', 'separator.worker.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'vendor/ort/ort.webgpu.min.mjs', 'vendor/ort/ort-wasm-simd-threaded.asyncify.mjs', 'vendor/ort/ort-wasm-simd-threaded.asyncify.wasm'];

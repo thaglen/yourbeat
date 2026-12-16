@@ -10,9 +10,11 @@ const MODELS = {
     url: 'https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx/resolve/main/htdemucs_6s.onnx',
     size: 284797240,
   },
+  // The CPU path uses the same constant-folded file: the original export has a ConstantOfShape
+  // node the WASM build can't run unless the graph is folded at load time.
   wasm: {
-    url: 'https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/htdemucs_6s_fp16weights.onnx',
-    size: 136000000,
+    url: 'https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx/resolve/main/htdemucs_6s.onnx',
+    size: 284797240,
   },
 };
 const CACHE = 'yourbeat-models-v1';
@@ -101,8 +103,8 @@ async function createSession(backend, lowMemory) {
   post({ type: 'progress', phase: 'load', value: 0, text: 'Starting the separation model…' });
   const opts = { executionProviders: [backend === 'webgpu' ? 'webgpu' : 'wasm'], graphOptimizationLevel: 'all' };
   if (lowMemory) {
-    // Keep fp16 weights as they are (no folding into fp32 copies) and avoid the memory arena.
-    opts.graphOptimizationLevel = 'disabled';
+    // Lighter graph optimisation and no memory arena to keep the peak lower.
+    opts.graphOptimizationLevel = 'basic';
     opts.enableCpuMemArena = false;
     opts.enableMemPattern = false;
   }

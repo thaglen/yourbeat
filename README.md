@@ -28,6 +28,6 @@ Apple Music streaming tracks are copy-protected and can't be imported or recorde
 | `separator.worker.js` | Chunked overlap-add stem separation with onnxruntime-web (WebGPU or WASM), tempo estimate |
 | `sw.js` | Offline cache and cross-origin isolation headers (multi-threaded WASM) |
 
-No build step. Models are downloaded on first use from Hugging Face and cached:
-[kramp/htdemucs-6s-webgpu-onnx](https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx) (WebGPU) and
-[StemSplitio/htdemucs-6s-onnx](https://huggingface.co/StemSplitio/htdemucs-6s-onnx) (CPU). Both are MIT-licensed, based on Demucs by Meta AI.
+No build step. The model is downloaded on first use from Hugging Face and cached:
+[kramp/htdemucs-6s-webgpu-onnx](https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx), used for both WebGPU and CPU (WASM).
+MIT-licensed, based on Demucs by Meta AI. On iPhone and iPad the CPU engine with a low-memory setup is the default.

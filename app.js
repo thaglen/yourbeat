@@ -1,6 +1,6 @@
 import { db } from './db.js';
 
-const VERSION = '0.1.2';
+const VERSION = '0.1.3';
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const SR = 44100;
 // Model order is drums, bass, other, vocals, guitar, piano. UI shows them in this order:
@@ -360,7 +360,7 @@ async function onWorkerMsg(m) {
   if (m.type === 'modelStatus') {
     const el = document.getElementById('modelInfo');
     if (el) el.textContent = m.cached.length
-      ? 'Downloaded models: ' + m.cached.map((k) => (k === 'webgpu' ? 'graphics-chip model (285 MB)' : 'processor model (136 MB)')).join(', ')
+      ? 'Downloaded models: ' + 'separation model (285 MB)'
       : 'No separation model downloaded yet. It downloads the first time you split a song.';
     return;
   }
@@ -402,7 +402,7 @@ function setSplitUI(busy, value, text) {
     $('#splitProg > div').style.width = Math.round((value || 0) * 100) + '%';
     $('#splitText').textContent = text || '';
   } else {
-    $('#splitText').textContent = 'Separation runs on this device. The first time, it downloads a model of about 136 to 285 MB. Keep this screen open while it works.';
+    $('#splitText').textContent = 'Separation runs on this device. The first time, it downloads a 285 MB model. Keep this screen open while it works.';
   }
 }
 
