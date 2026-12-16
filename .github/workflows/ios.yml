@@ -17,7 +17,7 @@ jobs:
       - name: Build (unsigned, for sideloading)
         working-directory: ios
         run: |
-                    xcodebuild -project YourBeat.xcodeproj -scheme YourBeat -configuration Release \
+          xcodebuild -project YourBeat.xcodeproj -scheme YourBeat -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 \
             || (grep -E "error:|fatal" build.log | sort -u | head -80; tail -40 build.log; exit 1)
