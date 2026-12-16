@@ -1,0 +1,242 @@
+import AVFoundation
+import onnxruntime_objc
+
+/// On-device stem separation with HT-Demucs 6-stem (ONNX) via ONNX Runtime.
+/// Splits the song into 7.8 s windows with 25% overlap and triangular overlap-add,
+/// writing each finished piece straight to the stem files so memory stays flat.
+final class Separator: NSObject, URLSessionDownloadDelegate {
+    static let modelURL = URL(string: "https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx/resolve/main/htdemucs_6s.onnx")!
+    static let modelSize: Int64 = 284_797_240
+    static let seg = 343_980
+    static let stride = Int((Double(seg) * 0.75).rounded())
+
+    enum Phase { case download(Double), loading, separating(Double, String) }
+
+    var cancelled = false
+    private var onProgress: ((Phase) -> Void)?
+    private var downloadCont: CheckedContinuation<URL, Error>?
+
+    static var modelReady: Bool {
+        let size = (try? FileManager.default.attributesOfItem(atPath: Paths.model.path)[.size] as? Int64) ?? 0
+        return size > 100_000_000
+    }
+
+    // MARK: model download
+
+    func ensureModel(progress: @escaping (Phase) -> Void) async throws {
+        if Separator.modelReady { return }
+        onProgress = progress
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let tmp: URL = try await withCheckedThrowingContinuation { cont in
+            downloadCont = cont
+            session.downloadTask(with: Separator.modelURL).resume()
+        }
+        try? FileManager.default.removeItem(at: Paths.model)
+        try FileManager.default.moveItem(at: tmp, to: Paths.model)
+        var u = Paths.model
+        var rv = URLResourceValues(); rv.isExcludedFromBackup = true
+        try? u.setResourceValues(rv)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        if cancelled { downloadTask.cancel(); return }
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : Separator.modelSize
+        onProgress?(.download(Double(totalBytesWritten) / Double(total)))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // move before returning: the system deletes `location` afterwards
+        let keep = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
+                throw NSError(domain: "YourBeat", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Model download failed (HTTP \(http.statusCode))"])
+            }
+            try FileManager.default.moveItem(at: location, to: keep)
+            downloadCont?.resume(returning: keep)
+        } catch { downloadCont?.resume(throwing: error) }
+        downloadCont = nil
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { downloadCont?.resume(throwing: cancelled ? CancellationError() : error); downloadCont = nil }
+    }
+
+    // MARK: separation
+
+    struct Result { var seconds: Double; var bpm: Double?; var beatOffset: Int64 }
+
+    func separate(songId: String, length: Int64, progress: @escaping (Phase) -> Void) throws -> Result {
+        let t0 = Date()
+        progress(.loading)
+        let env = try ORTEnv(loggingLevel: .warning)
+        let opts = try ORTSessionOptions()
+        try opts.setIntraOpNumThreads(Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 1))))
+        try opts.setGraphOptimizationLevel(.all)
+        let session = try ORTSession(env: env, modelPath: Paths.model.path, sessionOptions: opts)
+        let inName = try session.inputNames().first ?? "mix"
+        let outName = try session.outputNames().first ?? "stems"
+
+        // read the whole song (float, 2 ch) — about 85 MB for 4 minutes
+        let src = try AVAudioFile(forReading: Paths.original(songId))
+        let N = Int(min(length, src.length))
+        guard let full = AVAudioPCMBuffer(pcmFormat: src.processingFormat, frameCapacity: AVAudioFrameCount(N)) else {
+            throw AudioFileError.readFailed("not enough memory")
+        }
+        try src.read(into: full, frameCount: AVAudioFrameCount(N))
+        let L = full.floatChannelData![0]
+        let R = full.floatChannelData![src.processingFormat.channelCount > 1 ? 1 : 0]
+
+        var sum = 0.0, sum2 = 0.0
+        for i in 0..<N { let v = Double(L[i] + R[i]) / 2; sum += v; sum2 += v * v }
+        let mean = Float(sum / Double(max(N, 1)))
+        let std = Float(max(sqrt(max(sum2 / Double(max(N, 1)) - Double(mean * mean), 1e-10)), 1e-5))
+
+        let SEG = Separator.seg, STRIDE = Separator.stride
+        let half = SEG / 2
+        var W = [Float](repeating: 0, count: SEG)
+        for i in 0..<SEG { W[i] = Float(i < half ? i + 1 : SEG - i) / Float(half) }
+
+        // temporary stem files, moved into place only when everything succeeded
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("split-\(songId)")
+        try? FileManager.default.removeItem(at: tmpDir)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        var writers: [AVAudioFile] = []
+        for k in 0..<6 {
+            writers.append(try AVAudioFile(forWriting: tmpDir.appendingPathComponent("stem\(k).caf"), settings: cafSettings,
+                                           commonFormat: .pcmFormatFloat32, interleaved: false))
+        }
+        var acc = [Float](repeating: 0, count: 12 * SEG)
+        var wsum = [Float](repeating: 0, count: SEG)
+        let inputData = NSMutableData(length: 2 * SEG * 4)!
+        let nSeg = max(1, Int(ceil(Double(max(N - SEG, 0)) / Double(STRIDE))) + 1)
+        let outBuf = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(SEG))!
+        var beat = BeatTracker()
+
+        var off = 0
+        for s in 0..<nSeg {
+            if cancelled { throw CancellationError() }
+            try autoreleasepool {
+                let n = min(SEG, N - off)
+                let inp = inputData.mutableBytes.assumingMemoryBound(to: Float.self)
+                for i in 0..<(2 * SEG) { inp[i] = 0 }
+                for i in 0..<n {
+                    inp[i] = (L[off + i] - mean) / std
+                    inp[SEG + i] = (R[off + i] - mean) / std
+                }
+                let input = try ORTValue(tensorData: inputData, elementType: .float, shape: [1, 2, NSNumber(value: SEG)])
+                let outputs = try session.run(withInputs: [inName: input], outputNames: [outName], runOptions: nil)
+                guard let out = outputs[outName] else { throw AudioFileError.readFailed("model returned nothing") }
+                let data = try out.tensorData() as Data
+                data.withUnsafeBytes { raw in
+                    let y = raw.bindMemory(to: Float.self)
+                    acc.withUnsafeMutableBufferPointer { a in
+                        for c in 0..<12 {
+                            let base = c * SEG
+                            for i in 0..<n { a[base + i] += W[i] * y[base + i] }
+                        }
+                    }
+                }
+                for i in 0..<n { wsum[i] += W[i] }
+
+                let last = s == nSeg - 1
+                let fin = last ? n : min(STRIDE, n)
+                outBuf.frameLength = AVAudioFrameCount(fin)
+                let OL = outBuf.floatChannelData![0], OR = outBuf.floatChannelData![1]
+                for st in 0..<6 {
+                    let bl = (st * 2) * SEG, br = (st * 2 + 1) * SEG
+                    for i in 0..<fin {
+                        let w = wsum[i]
+                        OL[i] = max(-1, min(1, acc[bl + i] / w * std + mean / 6))
+                        OR[i] = max(-1, min(1, acc[br + i] / w * std + mean / 6))
+                    }
+                    try writers[st].write(from: outBuf)
+                    if st == Stem.drums.rawValue { beat.feed(OL, OR, fin) }
+                }
+                if !last {
+                    acc.withUnsafeMutableBufferPointer { a in
+                        for c in 0..<12 {
+                            let base = c * SEG
+                            for i in 0..<(SEG - STRIDE) { a[base + i] = a[base + STRIDE + i] }
+                            for i in (SEG - STRIDE)..<SEG { a[base + i] = 0 }
+                        }
+                    }
+                    for i in 0..<(SEG - STRIDE) { wsum[i] = wsum[STRIDE + i] }
+                    for i in (SEG - STRIDE)..<SEG { wsum[i] = 0 }
+                }
+            }
+            off += STRIDE
+            let el = Date().timeIntervalSince(t0)
+            let left = el / Double(s + 1) * Double(nSeg - s - 1)
+            progress(.separating(Double(s + 1) / Double(nSeg), "Part \(s + 1) of \(nSeg), about \(Separator.eta(left)) left"))
+        }
+        writers.removeAll() // closes the files
+        for k in 0..<6 {
+            let dest = Paths.stem(songId, k)
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: tmpDir.appendingPathComponent("stem\(k).caf"), to: dest)
+        }
+        try? FileManager.default.removeItem(at: tmpDir)
+        let b = beat.estimate()
+        return Result(seconds: Date().timeIntervalSince(t0), bpm: b?.bpm, beatOffset: b?.offset ?? 0)
+    }
+
+    static func eta(_ s: Double) -> String {
+        if !s.isFinite { return "…" }
+        if s < 60 { return "\(Int(ceil(s))) s" }
+        return "\(Int(s) / 60) min \(Int(s) % 60) s"
+    }
+}
+
+/// Tempo and first-beat estimate from the drum stem (onset envelope autocorrelation, 10 ms frames).
+struct BeatTracker {
+    private var env: [Float] = []
+    private var prev: Float = 0, carry = 0, accE: Float = 0
+    static let hop = 441
+
+    mutating func feed(_ L: UnsafeMutablePointer<Float>, _ R: UnsafeMutablePointer<Float>, _ n: Int) {
+        for i in 0..<n {
+            let v = (L[i] + R[i]) * 32768
+            accE += v * v
+            carry += 1
+            if carry == BeatTracker.hop {
+                let e = log1p(accE / Float(BeatTracker.hop) / 1e5)
+                env.append(max(0, e - prev))
+                prev = e; carry = 0; accE = 0
+            }
+        }
+    }
+
+    func estimate() -> (bpm: Double, offset: Int64)? {
+        let F = env.count
+        if F < 400 { return nil }
+        let m = env.reduce(0, +) / Float(F)
+        let e = env.map { $0 - m }
+        let minLag = 30, maxLag = 100
+        var ac = [Float](repeating: 0, count: maxLag + 2)
+        for lag in (minLag - 1)...(maxLag + 1) {
+            var c: Float = 0
+            for f in 0..<(F - lag) { c += e[f] * e[f + lag] }
+            ac[lag] = c / Float(F - lag)
+        }
+        var best = minLag, bestScore = -Float.infinity
+        for lag in minLag...maxLag {
+            let bpm = 6000.0 / Double(lag)
+            let pref = Float(exp(-0.5 * pow(log2(bpm / 115) / 0.6, 2)))
+            let s = ac[lag] * pref
+            if s > bestScore { bestScore = s; best = lag }
+        }
+        let y0 = ac[best - 1], y1 = ac[best], y2 = ac[best + 1]
+        let den = y0 - 2 * y1 + y2
+        let lag = Double(best) + (den != 0 ? Double(0.5 * (y0 - y2) / den) : 0)
+        let bpm = (6000 / lag * 10).rounded() / 10
+        var bestPh = 0, bestSum = -Float.infinity
+        for ph in 0..<best {
+            var s: Float = 0
+            var f = Double(ph)
+            while Int(f.rounded()) < F { s += e[Int(f.rounded())]; f += lag }
+            if s > bestSum { bestSum = s; bestPh = ph }
+        }
+        return (bpm, Int64(bestPh * BeatTracker.hop))
+    }
+}

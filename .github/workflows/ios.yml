@@ -1,0 +1,46 @@
+name: iOS build
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Build (unsigned, for sideloading)
+        working-directory: ios
+        run: |
+                    xcodebuild -project YourBeat.xcodeproj -scheme YourBeat -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 \
+            || (grep -E "error:|fatal" build.log | sort -u | head -80; tail -40 build.log; exit 1)
+          grep -E "warning:" build.log | grep -v "/SourcePackages/" | sort -u | head -40 || true
+      - name: Package IPA
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/YourBeat.app Payload/
+          zip -qry YourBeat.ipa Payload
+          ls -la YourBeat.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YourBeat-ipa
+          path: ios/YourBeat.ipa
+          retention-days: 30
+      - name: Publish to the "latest-ios" release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest-ios --yes --cleanup-tag || true
+          gh release create latest-ios ios/YourBeat.ipa --title "YourBeat iOS (latest build)" \
+            --notes "Unsigned build for sideloading with Sideloadly. Commit ${GITHUB_SHA::7}." --prerelease
+permissions:
+  contents: write
