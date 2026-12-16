@@ -7,6 +7,8 @@ on:
       runner:
         description: Runner label
         default: macos-15-intel
+permissions:
+  contents: write
 concurrency:
   group: ios-build
   cancel-in-progress: true
@@ -58,8 +60,6 @@ jobs:
           gh release delete latest-ios --yes --cleanup-tag || true
           gh release create latest-ios ios/YourBeat.ipa --title "YourBeat iOS (latest build)" \
             --notes "Unsigned build for sideloading with Sideloadly. Commit ${GITHUB_SHA::7}." --prerelease
-permissions:
-  contents: write
   test:
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
