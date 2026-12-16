@@ -29,11 +29,12 @@ struct SongView: View {
                         if !song.separated || splitting { splitCard(song) }
                         if song.separated && !splitting { mixer(song) }
                         if song.separated && !splitting {
-                            GameCard(song: song, player: player) { stem, score in
+                            GameCard(song: song, player: player) { r in
                                 update { s in
                                     var b = s.bestScores ?? [:]
-                                    if score > (b[stem.name] ?? -1) { b[stem.name] = score }
+                                    if r.score > (b[r.stem.name] ?? -1) { b[r.stem.name] = r.score }
                                     s.bestScores = b
+                                    s.takes = (s.takes ?? []) + [GameTake(date: Date(), stem: r.stem.name, score: r.score, timing: r.timing, notes: r.notes)]
                                 }
                             }
                         }
@@ -43,7 +44,7 @@ struct SongView: View {
                         speedKey(song)
                         loopMarkers(song)
                         metronome(song)
-                        if song.separated { mixes(song) }
+                        mixes(song)
                         songActions(song)
                     }
                     .padding(.horizontal, 14)
@@ -270,19 +271,24 @@ struct SongView: View {
 
     private func mixer(_ s: Song) -> some View {
         Card(title: "Mixer") {
-            ForEach(Stem.displayOrder) { stem in
-                let i = stem.rawValue
-                let off = s.state.gains[i] == 0
-                HStack(spacing: 8) {
-                    Circle().fill(Color(hex: stem.colorHex)).frame(width: 12, height: 12)
-                    Text(stem.name).font(.subheadline.bold()).frame(width: 62, alignment: .leading).opacity(off ? 0.45 : 1)
-                    toggle("M", on: s.state.mute[i], color: .red) { setMix { $0.mute[i].toggle() } }
-                    toggle("S", on: s.state.solo[i], color: .yellow) { setMix { $0.solo[i].toggle() } }
-                    Slider(value: Binding(get: { Double(s.state.vol[i]) }, set: { v in setMix { $0.vol[i] = Float(v) } }), in: 0...1)
-                    Text("\(Int(s.state.vol[i] * 100))%").font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
-                        .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 6) {
+                ForEach(Stem.displayOrder) { stem in
+                    let i = stem.rawValue
+                    let off = s.state.gains[i] == 0
+                    VStack(spacing: 6) {
+                        toggle("S", on: s.state.solo[i], color: .yellow) { setMix { $0.solo[i].toggle() } }
+                        Text("\(Int(s.state.vol[i] * 100))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        VerticalFader(value: Binding(get: { Double(s.state.vol[i]) }, set: { v in setMix { $0.vol[i] = Float(v) } }),
+                                      color: Color(hex: stem.colorHex), dimmed: off)
+                            .frame(height: 190)
+                        Text(stem.name).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7).opacity(off ? 0.45 : 1)
+                        toggle("M", on: s.state.mute[i], color: .red) { setMix { $0.mute[i].toggle() } }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
             }
+            Text("S plays only the soloed parts. M mutes a part. Double-tap a fader to reset it to 100.")
+                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Menu {
                     ForEach(Stem.displayOrder) { stem in
@@ -303,7 +309,7 @@ struct SongView: View {
 
     private func toggle(_ t: String, on: Bool, color: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(t).font(.subheadline.bold()).frame(width: 36, height: 34)
+            Text(t).font(.subheadline.bold()).frame(maxWidth: 48).frame(height: 34)
                 .background(RoundedRectangle(cornerRadius: 8).fill(on ? color : Color.gray.opacity(0.22)))
                 .foregroundStyle(on ? .black : .primary)
         }.buttonStyle(.plain)
@@ -502,19 +508,33 @@ struct SongView: View {
                 Button("Save") {
                     let st = s.state
                     let name = mixName.isEmpty ? "Mix \(s.mixes.count + 1)" : mixName
-                    update { $0.mixes.append(SavedMix(name: name, vol: st.vol, mute: st.mute, solo: st.solo, tempo: st.tempo, semis: st.semis)) }
+                    var m = SavedMix(name: name, vol: st.vol, mute: st.mute, solo: st.solo, tempo: st.tempo, semis: st.semis)
+                    m.loopA = st.loopA; m.loopB = st.loopB; m.loopOn = st.loopOn; m.metroOn = st.metroOn; m.countIn = st.countIn
+                    update { $0.mixes.append(m) }
                     mixName = ""
                 }.buttonStyle(.bordered)
             }
-            if s.mixes.isEmpty { Text("No saved mixes yet.").font(.footnote).foregroundStyle(.secondary) }
+            Text("Your faders, speed, key and loop are kept automatically, so the song opens as you left it. Save a mix to switch back to it with one tap. It also remembers the A-B loop, click and count-in.")
+                .font(.footnote).foregroundStyle(.secondary)
             ForEach(s.mixes) { m in
                 HStack {
-                    Text(m.name).lineLimit(1)
-                    Spacer()
-                    Button("Use") {
-                        setMix { $0.vol = m.vol; $0.mute = m.mute; $0.solo = m.solo }
+                    Button {
+                        setMix { st in
+                            st.vol = m.vol; st.mute = m.mute; st.solo = m.solo
+                            if let a = m.loopA { st.loopA = a; st.loopB = m.loopB; st.loopOn = m.loopOn ?? false }
+                            if let c = m.countIn { st.countIn = c }
+                            if let on = m.metroOn, song?.bpm != nil { st.metroOn = on }
+                        }
                         setTempo(m.tempo); setSemis(m.semis)
+                        if let s = song { applyAll(s) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.name).font(.subheadline.bold()).lineLimit(1)
+                            Text(m.summary(bpm: s.bpm)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .buttonStyle(.plain)
                     Button(role: .destructive) { update { song in song.mixes.removeAll { x in x.id == m.id } } } label: { Image(systemName: "xmark") }
                 }
                 .buttonStyle(.borderless)
@@ -570,12 +590,12 @@ struct Waveform: View {
                     let x = CGFloat(i) / CGFloat(n) * w
                     let bh = max(1, CGFloat(p) * (h - 10))
                     ctx.fill(Path(CGRect(x: x, y: (h - bh) / 2, width: max(1, w / CGFloat(n) - 0.5), height: bh)),
-                             with: .color(x < px ? Color.accentOrange : Color(hex: 0x4a5562)))
+                             with: .color(x < px ? Color.accentOrange : Color.idleBar))
                 }
                 for m in song.markers { ctx.fill(Path(CGRect(x: X(m.frame), y: 0, width: 2, height: 12)), with: .color(Color(hex: 0xffd27a))) }
                 ctx.fill(Path(CGRect(x: px - 1, y: 0, width: 2, height: h)), with: .color(.white))
             }
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(hex: 0x232a32)))
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.well))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in
                 let x = min(max(0, v.location.x / g.size.width), 1)

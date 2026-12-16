@@ -5,11 +5,12 @@ import MediaPlayer
 @main
 struct YourBeatApp: App {
     @StateObject private var library = Library()
+    @AppStorage("theme") private var theme = "dark"
     var body: some Scene {
         WindowGroup {
             LibraryView()
                 .environmentObject(library)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(theme == "light" ? .light : theme == "system" ? nil : .dark)
                 .tint(Color(hex: 0xff7a45))
                 .onAppear { PlayerEngine.activateSession() }
         }
@@ -20,7 +21,16 @@ extension Color {
     init(hex: UInt32) {
         self.init(red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255)
     }
-    static let panel = Color(hex: 0x1a1f25)
+    /// A colour that follows the light or dark theme.
+    init(dark: UInt32, light: UInt32) {
+        self.init(UIColor { t in
+            let h = t.userInterfaceStyle == .light ? light : dark
+            return UIColor(red: CGFloat(h >> 16 & 0xff) / 255, green: CGFloat(h >> 8 & 0xff) / 255, blue: CGFloat(h & 0xff) / 255, alpha: 1)
+        })
+    }
+    static let panel = Color(dark: 0x1a1f25, light: 0xffffff)
+    static let well = Color(dark: 0x232a32, light: 0xe8ebef)       // waveform and fader backgrounds
+    static let idleBar = Color(dark: 0x4a5562, light: 0xb3bcc7)
     static let accentOrange = Color(hex: 0xff7a45)
 }
 
@@ -132,17 +142,6 @@ struct LibraryView: View {
                     }
                 }
                 Section {
-                    OtherAudioPicker()
-                } header: { Text("While YourBeat plays") } footer: {
-                    Text("Music keeps playing when the phone locks, and you can pause or skip from the Lock Screen. Notification sounds and calls can't be blocked by an app. Turn on a Focus, such as Do Not Disturb, in Control Center for a quiet practice session.")
-                }
-                Section {
-                    SplitModePicker()
-                    NavigationLink { SplitLogView() } label: { Label("Last split log", systemImage: "doc.text.magnifyingglass") }
-                } header: { Text("Splitting") } footer: {
-                    Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and more memory, and iOS may stop it.")
-                }
-                Section {
                     Label("Apple Music streaming songs are copy-protected and can't be used. Songs bought on the iTunes Store, and files you own, work.", systemImage: "info.circle")
                         .font(.footnote).foregroundStyle(.secondary)
                     Label("Listen and record captures a song playing on another device through the mic.", systemImage: "mic")
@@ -174,7 +173,9 @@ struct LibraryView: View {
             .onAppear(perform: checkInterruptedSplit)
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
+                    NavigationLink { ScoresView() } label: { Image(systemName: "trophy") }
                     Menu {
                         Picker("Sort by", selection: $sort) {
                             ForEach(LibrarySort.allCases) { Text($0.label).tag($0.rawValue) }
@@ -483,5 +484,38 @@ struct SongDetailsSheet: View {
             .onAppear { name = song.name; artist = song.artist ?? "" }
         }
         .presentationDetents([.medium])
+    }
+}
+
+struct SettingsView: View {
+    @AppStorage("theme") private var theme = "dark"
+    var body: some View {
+        Form {
+            Section("Appearance") {
+                Picker("Theme", selection: $theme) {
+                    Text("Dark stage").tag("dark")
+                    Text("Light").tag("light")
+                    Text("Match iPhone").tag("system")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            Section {
+                OtherAudioPicker()
+            } header: { Text("While YourBeat plays") } footer: {
+                Text("Music keeps playing when the phone locks, and you can pause or skip from the Lock Screen. Notification sounds and calls can't be blocked by an app. Turn on a Focus, such as Do Not Disturb, in Control Center for a quiet practice session.")
+            }
+            Section {
+                SplitModePicker()
+                NavigationLink { SplitLogView() } label: { Label("Last split log", systemImage: "doc.text.magnifyingglass") }
+            } header: { Text("Splitting") } footer: {
+                Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and more memory, and iOS may stop it.")
+            }
+            ScorePrivacySection()
+            Section { } footer: {
+                Text(AppVersion.text).font(.footnote.monospacedDigit()).frame(maxWidth: .infinity)
+            }
+        }
+        .navigationTitle("Settings")
     }
 }

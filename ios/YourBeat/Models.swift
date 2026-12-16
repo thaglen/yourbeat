@@ -36,6 +36,14 @@ struct Marker: Codable, Identifiable, Hashable {
     var label: String
 }
 
+struct GameTake: Codable, Hashable {
+    var date: Date
+    var stem: String
+    var score: Int
+    var timing: Int
+    var notes: Int?
+}
+
 struct SavedMix: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
@@ -44,6 +52,24 @@ struct SavedMix: Codable, Identifiable, Hashable {
     var solo: [Bool]
     var tempo: Double
     var semis: Int
+    var loopA: Int64? = nil
+    var loopB: Int64? = nil
+    var loopOn: Bool? = nil
+    var metroOn: Bool? = nil
+    var countIn: Int? = nil
+
+    func summary(bpm: Double?) -> String {
+        var parts: [String] = []
+        let muted = Stem.displayOrder.filter { mute[$0.rawValue] }.map { $0.name.lowercased() }
+        let solo = Stem.displayOrder.filter { self.solo[$0.rawValue] }.map { $0.name.lowercased() }
+        if !solo.isEmpty { parts.append("only " + solo.joined(separator: ", ")) }
+        else if !muted.isEmpty { parts.append("no " + muted.joined(separator: ", ")) }
+        if abs(tempo - 1) > 0.001 { parts.append("\(Int((tempo * 100).rounded()))% speed") }
+        if semis != 0 { parts.append(semis > 0 ? "+\(semis) semitones" : "\(semis) semitones") }
+        if loopOn == true, let a = loopA, let b = loopB { parts.append("loop \(formatTime(Double(a) / kSampleRate))–\(formatTime(Double(b) / kSampleRate))") }
+        if let c = countIn, c > 0 { parts.append("count-in \(c)") }
+        return parts.isEmpty ? "full mix" : parts.joined(separator: " · ")
+    }
 }
 
 struct MixState: Codable, Hashable {
@@ -86,6 +112,7 @@ struct Song: Codable, Identifiable, Hashable {
     var lastOpened: Date? = nil
     var bestScores: [String: Int]? = nil   // game mode: best score per instrument
     var lyrics: String? = nil
+    var takes: [GameTake]? = nil           // game mode history
     var lyricTimes: [Int64]? = nil         // start frame of each lyric line, once synced
     var bpmSource: String? = nil           // "mix" (detected at import), "drums" (after splitting) or "you" (typed or tapped)
 

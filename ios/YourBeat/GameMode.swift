@@ -417,7 +417,7 @@ struct GameCard: View {
     @StateObject private var game = GameController()
     @AppStorage("gameStem") private var stemRaw = Stem.guitar.rawValue
     @AppStorage("gameOffsetMs") private var offsetMs = 0
-    var onBest: (Stem, Int) -> Void
+    var onResult: (GameResult) -> Void
 
     private var stem: Stem { Stem(rawValue: stemRaw) ?? .guitar }
 
@@ -431,7 +431,9 @@ struct GameCard: View {
             .pickerStyle(.segmented)
             .disabled(game.state != .idle)
             if let best = song.bestScores?[stem.name] {
-                Text("Your best on \(stem.name.lowercased()): \(best)").font(.subheadline.bold())
+                let streak = Scores.streak(song.takes ?? [], stem: stem.name)
+                Text("Your best on \(stem.name.lowercased()): \(best)" + (streak > 1 ? " · \(streak)-day streak 🔥" : ""))
+                    .font(.subheadline.bold())
             }
             switch game.state {
             case .idle:
@@ -465,7 +467,7 @@ struct GameCard: View {
         }
         .sheet(item: $game.result) { r in
             GameResultView(result: r, best: song.bestScores?[r.stem.name], offsetMs: $offsetMs)
-                .onDisappear { onBest(r.stem, r.score) }
+                .onDisappear { onResult(r) }
         }
         .onDisappear { if game.state == .listening { game.finish() } }
     }
