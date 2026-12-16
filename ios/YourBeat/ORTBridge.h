@@ -6,7 +6,10 @@
 typedef struct YBSession YBSession;
 
 /// Creates a session for the model at `path`. Returns NULL and fills `err` on failure.
-YBSession *yb_session_create(const char *path, int threads, int use_coreml, char *err, int errlen);
+YBSession *yb_session_create(const char *path, int threads, int use_coreml, int low_memory, char *err, int errlen);
+
+/// Physical memory footprint of this process in bytes (what iOS's per-app memory limit counts).
+uint64_t yb_memory_footprint(void);
 
 /// Runs the model on `input` ([1, 2, frames] float) and writes the [1, 6, 2, frames] result into `output`.
 /// Returns 0 on success.

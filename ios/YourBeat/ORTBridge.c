@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <mach/mach.h>
 
 struct YBSession {
     OrtEnv *env;
@@ -30,7 +31,7 @@ static char *copy_name(OrtAllocator *alloc, char *name) {
     return c;
 }
 
-YBSession *yb_session_create(const char *path, int threads, int use_coreml, char *err, int errlen) {
+YBSession *yb_session_create(const char *path, int threads, int use_coreml, int low_memory, char *err, int errlen) {
     YBSession *s = calloc(1, sizeof(YBSession));
     OrtSessionOptions *opts = NULL;
     OrtAllocator *alloc = NULL;
@@ -40,13 +41,19 @@ YBSession *yb_session_create(const char *path, int threads, int use_coreml, char
     TRY(api()->CreateSessionOptions(&opts));
     TRY(api()->SetIntraOpNumThreads(opts, threads));
     TRY(api()->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL));
+    if (low_memory) {
+        // iOS kills apps that pass a per-app memory limit (about 3.5 GB on an iPhone 17 Pro Max, less on others).
+        TRY(api()->DisableCpuMemArena(opts));       // give freed tensors back instead of keeping a growing arena
+        TRY(api()->DisableMemPattern(opts));        // don't pre-plan one big block for every intermediate tensor
+        TRY(api()->AddSessionConfigEntry(opts, "session.disable_prepacking", "1"));  // no second, pre-packed copy of the weights
+    }
     if (use_coreml) {
         OrtStatus *st = OrtSessionOptionsAppendExecutionProvider_CoreML(opts, 0);
         if (st) api()->ReleaseStatus(st); // fall back to CPU silently
     }
     TRY(api()->CreateSession(s->env, path, opts, &s->session));
     api()->ReleaseSessionOptions(opts); opts = NULL;
-    TRY(api()->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &s->mem));
+    TRY(api()->CreateCpuMemoryInfo(OrtDeviceAllocator, OrtMemTypeDefault, &s->mem));
     TRY(api()->GetAllocatorWithDefaultOptions(&alloc));
     TRY(api()->SessionGetInputName(s->session, 0, alloc, &name));
     s->in_name = copy_name(alloc, name);
@@ -87,4 +94,11 @@ void yb_session_release(YBSession *s) {
     free(s->in_name);
     free(s->out_name);
     free(s);
+}
+
+uint64_t yb_memory_footprint(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    return info.phys_footprint;
 }

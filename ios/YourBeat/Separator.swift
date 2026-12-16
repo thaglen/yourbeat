@@ -63,17 +63,19 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
 
     // MARK: separation
 
-    struct Result { var seconds: Double; var bpm: Double?; var beatOffset: Int64 }
+    struct Result { var seconds: Double; var bpm: Double?; var beatOffset: Int64; var peakMB: Int }
 
-    func separate(songId: String, length: Int64, progress: @escaping (Phase) -> Void) throws -> Result {
+    func separate(songId: String, length: Int64, lowMemory: Bool = true, progress: @escaping (Phase) -> Void) throws -> Result {
         let t0 = Date()
         progress(.loading)
         var errBuf = [CChar](repeating: 0, count: 1024)
         let threads = Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 1)))
-        guard let session = yb_session_create(Paths.model.path, threads, 0, &errBuf, Int32(errBuf.count)) else {
+        guard let session = yb_session_create(Paths.model.path, threads, 0, lowMemory ? 1 : 0, &errBuf, Int32(errBuf.count)) else {
             throw AudioFileError.readFailed("couldn't start the model: " + String(cString: errBuf))
         }
         defer { yb_session_release(session) }
+        let sampler = PeakSampler()
+        defer { sampler.stop() }
 
         // read the whole song (float, 2 ch) — about 85 MB for 4 minutes
         let src = try AVAudioFile(forReading: Paths.original(songId))
@@ -177,7 +179,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         }
         try? FileManager.default.removeItem(at: tmpDir)
         let b = beat.estimate()
-        return Result(seconds: Date().timeIntervalSince(t0), bpm: b?.bpm, beatOffset: b?.offset ?? 0)
+        return Result(seconds: Date().timeIntervalSince(t0), bpm: b?.bpm, beatOffset: b?.offset ?? 0, peakMB: Int(sampler.peak / 1_048_576))
     }
 
     static func eta(_ s: Double) -> String {
@@ -238,4 +240,25 @@ struct BeatTracker {
         }
         return (bpm, Int64(bestPh * BeatTracker.hop))
     }
+}
+
+/// Samples the app's memory footprint every 20 ms on a background thread and keeps the maximum.
+final class PeakSampler {
+    private let lock = NSLock()
+    private var _peak: UInt64 = 0
+    private var running = true
+    var peak: UInt64 { lock.lock(); defer { lock.unlock() }; return _peak }
+
+    init() {
+        let t = Thread { [weak self] in
+            while let self, self.isRunning {
+                let f = yb_memory_footprint()
+                self.lock.lock(); self._peak = max(self._peak, f); self.lock.unlock()
+                usleep(20_000)
+            }
+        }
+        t.start()
+    }
+    private var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return running }
+    func stop() { lock.lock(); running = false; lock.unlock() }
 }
