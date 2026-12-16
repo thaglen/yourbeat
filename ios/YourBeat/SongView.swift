@@ -178,9 +178,9 @@ struct SongView: View {
                 Text(splitText).font(.footnote).foregroundStyle(.secondary)
                 Button("Cancel", role: .cancel) { separator?.cancelled = true }
             } else {
-                Text(Separator.modelReady
+                Text(Separator().modelReady
                      ? "Splitting runs on this iPhone and takes a few minutes. Keep YourBeat open on screen while it works."
-                     : "The first time, YourBeat downloads the 285 MB separation model, so use Wi-Fi. Splitting then runs on this iPhone. Keep YourBeat open on screen while it works.")
+                     : "The first time, YourBeat downloads the 250 MB separation model, so use Wi-Fi. Splitting then runs on this iPhone. Keep YourBeat open on screen while it works.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button { startSplit(s) } label: {
                     Label(s.separated ? "Split again" : "Split into 6 stems", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
@@ -204,7 +204,7 @@ struct SongView: View {
                 switch phase {
                 case .download(let v):
                     splitValue = v
-                    splitText = "Downloading the separation model (one time only): \(Int(v * 285)) of 285 MB"
+                    splitText = "Downloading the separation model (one time only): \(Int(v * 250)) of 250 MB"
                 case .loading:
                     splitValue = 0; splitText = "Starting the separation model…"
                 case .separating(let v, let t):

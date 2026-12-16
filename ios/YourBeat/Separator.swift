@@ -3,11 +3,39 @@ import AVFoundation
 /// On-device stem separation with HT-Demucs 6-stem (ONNX) via ONNX Runtime.
 /// Splits the song into 7.8 s windows with 25% overlap and triangular overlap-add,
 /// writing each finished piece straight to the stem files so memory stays flat.
+/// A separation model file: HT-Demucs 6-stem exported with chunked attention (tools/export_models.py).
+struct ModelSpec {
+    let file: String
+    let segment: Int          // window length in samples
+    let size: Int64
+    let label: String
+    var url: URL { URL(string: "https://github.com/thaglen/yourbeat/releases/download/models-v1/\(file)")! }
+    var localURL: URL { Paths.support.appendingPathComponent(file) }
+
+    /// 7.8 s windows: the model's native setting, best quality.
+    static let full = ModelSpec(file: "htdemucs_6s_seg7p8.onnx", segment: 343_980, size: 258_216_155, label: "best quality")
+    /// 3.9 s windows: needs less memory, for iPhones with less headroom.
+    static let lite = ModelSpec(file: "htdemucs_6s_seg3p9.onnx", segment: 171_990, size: 251_447_651, label: "low memory")
+
+    /// Peak memory each model needs while splitting (measured in the simulator, plus margin).
+    var neededBytes: UInt64 { self.file == ModelSpec.full.file ? ModelSpec.fullNeed : ModelSpec.liteNeed }
+    static let fullNeed: UInt64 = 2_200 * 1_048_576
+    static let liteNeed: UInt64 = 1_400 * 1_048_576
+
+    /// Picks the best model that fits in the memory iOS lets this app use right now.
+    static func choose() -> ModelSpec {
+        let available = UInt64(yb_available_memory())
+        if UserDefaults.standard.bool(forKey: "forceLiteModel") { return .lite }
+        return available == 0 || available > full.neededBytes ? .full : .lite
+    }
+}
+
 final class Separator: NSObject, URLSessionDownloadDelegate {
-    static let modelURL = URL(string: "https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx/resolve/main/htdemucs_6s.onnx")!
-    static let modelSize: Int64 = 284_797_240
-    static let seg = 343_980
-    static let stride = Int((Double(seg) * 0.75).rounded())
+    let spec: ModelSpec
+    var seg: Int { spec.segment }
+    var stride: Int { Int((Double(spec.segment) * 0.75).rounded()) }
+
+    init(spec: ModelSpec = .choose()) { self.spec = spec }
 
     enum Phase { case download(Double), loading, separating(Double, String) }
 
@@ -15,32 +43,35 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
     private var onProgress: ((Phase) -> Void)?
     private var downloadCont: CheckedContinuation<URL, Error>?
 
-    static var modelReady: Bool {
-        let size = (try? FileManager.default.attributesOfItem(atPath: Paths.model.path)[.size] as? Int64) ?? 0
-        return size > 100_000_000
+    var modelReady: Bool {
+        let size = (try? FileManager.default.attributesOfItem(atPath: spec.localURL.path)[.size] as? Int64) ?? 0
+        return size == spec.size
     }
 
     // MARK: model download
 
     func ensureModel(progress: @escaping (Phase) -> Void) async throws {
-        if Separator.modelReady { return }
+        if modelReady { return }
         onProgress = progress
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let tmp: URL = try await withCheckedThrowingContinuation { cont in
             downloadCont = cont
-            session.downloadTask(with: Separator.modelURL).resume()
+            session.downloadTask(with: spec.url).resume()
         }
+        // remove the older Hugging Face model from earlier builds
         try? FileManager.default.removeItem(at: Paths.model)
-        try FileManager.default.moveItem(at: tmp, to: Paths.model)
-        var u = Paths.model
+        try? FileManager.default.removeItem(at: spec.localURL)
+        try FileManager.default.moveItem(at: tmp, to: spec.localURL)
+        guard modelReady else { throw AudioFileError.readFailed("the model download was incomplete. Try again.") }
+        var u = spec.localURL
         var rv = URLResourceValues(); rv.isExcludedFromBackup = true
         try? u.setResourceValues(rv)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         if cancelled { downloadTask.cancel(); return }
-        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : Separator.modelSize
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : spec.size
         onProgress?(.download(Double(totalBytesWritten) / Double(total)))
     }
 
@@ -70,7 +101,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         progress(.loading)
         var errBuf = [CChar](repeating: 0, count: 1024)
         let threads = Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 1)))
-        guard let session = yb_session_create(Paths.model.path, threads, 0, lowMemory ? 1 : 0, &errBuf, Int32(errBuf.count)) else {
+        guard let session = yb_session_create(spec.localURL.path, threads, 0, lowMemory ? 1 : 0, &errBuf, Int32(errBuf.count)) else {
             throw AudioFileError.readFailed("couldn't start the model: " + String(cString: errBuf))
         }
         defer { yb_session_release(session) }
@@ -92,7 +123,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         let mean = Float(sum / Double(max(N, 1)))
         let std = Float(max(sqrt(max(sum2 / Double(max(N, 1)) - Double(mean * mean), 1e-10)), 1e-5))
 
-        let SEG = Separator.seg, STRIDE = Separator.stride
+        let SEG = seg, STRIDE = stride
         let half = SEG / 2
         var W = [Float](repeating: 0, count: SEG)
         for i in 0..<SEG { W[i] = Float(i < half ? i + 1 : SEG - i) / Float(half) }
