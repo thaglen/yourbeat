@@ -5,7 +5,8 @@
 
 typedef struct YBSession YBSession;
 
-/// Creates a session for the model at `path`. Returns NULL and fills `err` on failure.
+/// Creates a session for the model at `path`. low_memory: 0 off, 1 lean memory options, 2 also basic graph optimization only.
+/// Returns NULL and fills `err` on failure.
 YBSession *yb_session_create(const char *path, int threads, int use_coreml, int low_memory, char *err, int errlen);
 
 /// Physical memory footprint of this process in bytes (what iOS's per-app memory limit counts).

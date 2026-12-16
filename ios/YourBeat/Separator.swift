@@ -113,15 +113,15 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
 
     struct Result { var seconds: Double; var bpm: Double?; var beatOffset: Int64; var peakMB: Int }
 
-    func separate(songId: String, length: Int64, lowMemory: Bool = true, progress: @escaping (Phase) -> Void) throws -> Result {
+    func separate(songId: String, length: Int64, memoryLevel: Int32 = 1, progress: @escaping (Phase) -> Void) throws -> Result {
         let t0 = Date()
         progress(.loading)
         var errBuf = [CChar](repeating: 0, count: 1024)
         let threads = Int32(max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2)))
         let sampler = PeakSampler()
         defer { sampler.stop() }
-        SplitLog.add("Starting the model, \(threads) threads")
-        guard let session = yb_session_create(spec.localURL.path, threads, 0, lowMemory ? 1 : 0, &errBuf, Int32(errBuf.count)) else {
+        SplitLog.add("Starting the model, \(threads) threads, memory level \(memoryLevel)")
+        guard let session = yb_session_create(spec.localURL.path, threads, 0, memoryLevel, &errBuf, Int32(errBuf.count)) else {
             let msg = String(cString: errBuf)
             SplitLog.add("Model failed to start: \(msg)")
             throw AudioFileError.readFailed("couldn't start the model: " + msg)

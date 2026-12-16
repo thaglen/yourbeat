@@ -41,7 +41,8 @@ YBSession *yb_session_create(const char *path, int threads, int use_coreml, int 
     TRY(api()->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "yourbeat", &s->env));
     TRY(api()->CreateSessionOptions(&opts));
     TRY(api()->SetIntraOpNumThreads(opts, threads));
-    TRY(api()->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL));
+    // low_memory 2: basic graph optimizations only. Full optimization folds constants into large new tensors while loading.
+    TRY(api()->SetSessionGraphOptimizationLevel(opts, low_memory >= 2 ? ORT_ENABLE_BASIC : ORT_ENABLE_ALL));
     if (low_memory) {
         // iOS kills apps that pass a per-app memory limit (about 3.5 GB on an iPhone 17 Pro Max, less on others).
         TRY(api()->DisableCpuMemArena(opts));       // give freed tensors back instead of keeping a growing arena

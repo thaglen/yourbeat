@@ -10,7 +10,8 @@ final class GameScorerTests: XCTestCase {
         let t = Double(i) / rate
         for s in starts where t >= s && t < s + 0.25 {
             let u = t - s
-            return Float(sin(2 * .pi * freq * u) * 0.5 * exp(-u * 12))
+            let fade = u > 0.2 ? 0.5 + 0.5 * cos(.pi * (u - 0.2) / 0.05) : 1  // smooth end, like a real note release
+            return Float(sin(2 * .pi * freq * u) * 0.5 * exp(-u * 8) * fade)
         }
         return 0
     }
@@ -60,7 +61,7 @@ final class GameScorerTests: XCTestCase {
         let notes = Swift.stride(from: 0.5, to: seconds - 0.5, by: 0.5).map { $0 }
         let id = try makeSong(guitarAt: notes)
         defer { try? FileManager.default.removeItem(at: Paths.dir(id)) }
-        let r = try score(id, mic: take(at: notes.map { $0 + 0.25 }, freq: 311))
+        let r = try score(id, mic: take(at: notes.map { $0 + 0.22 }, freq: 311))
         print("game bad take: score \(r.score), timing \(r.timing), notes \(r.notes ?? -1), hits \(r.hits)/\(r.expected), extras \(r.extras)")
         XCTAssertLessThan(r.score, 40)
     }

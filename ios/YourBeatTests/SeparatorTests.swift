@@ -24,14 +24,14 @@ final class SeparatorTests: XCTestCase {
         return (id, frames)
     }
 
-    private func run(_ spec: ModelSpec, seconds: Double) async throws {
+    private func run(_ spec: ModelSpec, seconds: Double, level: Int32 = 1) async throws {
         let (id, frames) = try makeSong(seconds: seconds)
         defer { try? FileManager.default.removeItem(at: Paths.dir(id)) }
         let sep = Separator(spec: spec)
         try await sep.ensureModel(progress: { _ in })
         XCTAssertTrue(sep.modelReady)
-        let result = try await Task.detached { try sep.separate(songId: id, length: Int64(frames), progress: { _ in }) }.value
-        print("[\(spec.label)] split of \(Int(seconds)) s took \(Int(result.seconds)) s, bpm \(result.bpm ?? 0), peak memory \(result.peakMB) MB")
+        let result = try await Task.detached { try sep.separate(songId: id, length: Int64(frames), memoryLevel: level, progress: { _ in }) }.value
+        print("[\(spec.label), level \(level)] split of \(Int(seconds)) s took \(Int(result.seconds)) s, bpm \(result.bpm ?? 0), peak memory \(result.peakMB) MB")
         var energy: [Double] = []
         for k in 0..<6 {
             let f = try AVAudioFile(forReading: Paths.stem(id, k))
@@ -51,6 +51,8 @@ final class SeparatorTests: XCTestCase {
 
     func testFullModel() async throws { try await run(.full, seconds: 20) }
     func testLiteModel() async throws { try await run(.lite, seconds: 20) }
+    func testFullModelBasicOpt() async throws { try await run(.full, seconds: 20, level: 2) }
+    func testLiteModelBasicOpt() async throws { try await run(.lite, seconds: 20, level: 2) }
 
     func testAvailableMemoryReported() {
         print("available memory reported: \(yb_available_memory() / 1_048_576) MB, chosen model: \(ModelSpec.choose().label)")
