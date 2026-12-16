@@ -54,6 +54,14 @@ final class SeparatorTests: XCTestCase {
     func testFullModelBasicOpt() async throws { try await run(.full, seconds: 20, level: 2) }
     func testLiteModelBasicOpt() async throws { try await run(.lite, seconds: 20, level: 2) }
 
+    func testTempoFromMix() throws {
+        let (id, _) = try makeSong(seconds: 20)   // kick every 0.5 s = 120 BPM
+        defer { try? FileManager.default.removeItem(at: Paths.dir(id)) }
+        let t = TempoDetector.estimate(Paths.original(id))
+        print("tempo from mix: \(t?.bpm ?? 0) BPM")
+        XCTAssertEqual(t?.bpm ?? 0, 120, accuracy: 2)
+    }
+
     func testAvailableMemoryReported() {
         print("available memory reported: \(yb_available_memory() / 1_048_576) MB, chosen model: \(ModelSpec.choose().label)")
     }

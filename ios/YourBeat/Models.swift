@@ -85,6 +85,7 @@ struct Song: Codable, Identifiable, Hashable {
     var favorite: Bool? = nil
     var lastOpened: Date? = nil
     var bestScores: [String: Int]? = nil   // game mode: best score per instrument
+    var bpmSource: String? = nil           // "mix" (detected at import), "drums" (after splitting) or "you" (typed or tapped)
 
     var duration: Double { Double(length) / kSampleRate }
     var isFavorite: Bool { favorite ?? false }

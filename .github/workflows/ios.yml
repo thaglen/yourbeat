@@ -85,4 +85,4 @@ jobs:
           echo "Simulator $UDID"
           xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
             CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|Test Case|crash|Fatal" test.log | head -80; tail -60 test.log; exit 1)
-          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game " test.log | head -60
+          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |tempo from" test.log | head -60

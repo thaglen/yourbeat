@@ -267,6 +267,9 @@ struct LibraryView: View {
                 var song = Song(id: id, name: name, createdAt: Date(), length: len, peaks: peaks)
                 song.artist = artist
                 if case .folder(let f) = filter { song.folder = f }  // new songs go in the folder being viewed
+                busy = "Finding the tempo…"
+                let t = await Task.detached(priority: .userInitiated) { TempoDetector.estimate(Paths.original(id)) }.value
+                if let t { song.bpm = t.bpm; song.beatOffset = t.offset; song.bpmSource = "mix" }
                 library.save(song)
                 busy = nil
                 path.append(id)

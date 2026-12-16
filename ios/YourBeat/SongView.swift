@@ -18,6 +18,7 @@ struct SongView: View {
     @State private var shareURL: URL?
     @State private var renaming = false
     @State private var newName = ""
+    @State private var detecting = false
 
     var body: some View {
         Group {
@@ -81,6 +82,7 @@ struct SongView: View {
         library.save(s)
         song = s
         loadTracks(s, at: 0)
+        if s.bpm == nil { detectTempo() }  // songs imported before automatic tempo detection
     }
 
     private func loadTracks(_ s: Song, at frame: Int64) {
@@ -240,7 +242,8 @@ struct SongView: View {
                     splitting = false
                     update { song in
                         song.separated = true
-                        if song.bpm == nil, let bpm = r.bpm { song.bpm = bpm; song.beatOffset = r.beatOffset }
+                        // the drum stem gives a cleaner tempo than the full mix; keep a tempo you set yourself
+                        if song.bpmSource != "you", let bpm = r.bpm { song.bpm = bpm; song.beatOffset = r.beatOffset; song.bpmSource = "drums" }
                     }
                     if let cur = song {
                         try? FileManager.default.removeItem(at: Paths.click(cur.id))
@@ -415,7 +418,7 @@ struct SongView: View {
                 }
                 .tint(s.state.metroOn ? Color.accentOrange : nil)
                 TextField("BPM", value: Binding(get: { s.bpm }, set: { v in
-                    update { song in song.bpm = v.flatMap { x in (30...300).contains(x) ? x : nil } }; rebuildClick()
+                    update { song in song.bpm = v.flatMap { x in (30...300).contains(x) ? x : nil }; song.bpmSource = "you" }; rebuildClick()
                 }), format: .number.precision(.fractionLength(0...1)))
                 .keyboardType(.decimalPad).textFieldStyle(.roundedBorder).frame(width: 80)
                 Text("BPM").foregroundStyle(.secondary)
@@ -443,8 +446,37 @@ struct SongView: View {
                     if let st = song?.state { player.setClickVolume(st.metroOn ? st.metroVol : 0) }
                 }), in: 0...1)
             }
-            Text((s.bpm != nil ? "The tempo was estimated from the drums. " : "") + "Tap along to set the tempo, and press “Beat 1 is now” on a downbeat while playing to line up the click.")
+            HStack {
+                Button { detectTempo() } label: { Label("Detect tempo", systemImage: "waveform.badge.magnifyingglass") }
+                    .buttonStyle(.bordered).disabled(detecting)
+                if detecting { ProgressView() }
+            }
+            Text(tempoNote(s) + "Tap along to set the tempo, and press “Beat 1 is now” on a downbeat while playing to line up the click.")
                 .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func tempoNote(_ s: Song) -> String {
+        guard s.bpm != nil else { return "" }
+        switch s.bpmSource {
+        case "drums": return "Tempo detected from the drums. "
+        case "mix": return "Tempo detected from the song. Splitting refines it using the drums. "
+        case "you": return "Tempo set by you. "
+        default: return "Tempo detected automatically. "
+        }
+    }
+
+    private func detectTempo() {
+        guard let s = song else { return }
+        detecting = true
+        let url = s.separated ? Paths.stem(s.id, Stem.drums.rawValue) : Paths.original(s.id)
+        let source = s.separated ? "drums" : "mix"
+        Task {
+            let t = await Task.detached(priority: .userInitiated) { TempoDetector.estimate(url) }.value
+            detecting = false
+            guard let t else { alert = "Couldn't find a steady beat in this song. Tap along to set the tempo."; return }
+            update { $0.bpm = t.bpm; $0.beatOffset = t.offset; $0.bpmSource = source }
+            rebuildClick()
         }
     }
 
@@ -454,7 +486,7 @@ struct SongView: View {
         guard taps.count >= 3, let first = taps.first, let s = song else { return }
         let iv = now.timeIntervalSince(first) / Double(taps.count - 1)
         let bpm = (60 / iv / (player.isPlaying ? s.state.tempo : 1) * 10).rounded() / 10
-        update { $0.bpm = bpm }
+        update { $0.bpm = bpm; $0.bpmSource = "you" }
         rebuildClick()
     }
 

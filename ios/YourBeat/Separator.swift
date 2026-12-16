@@ -247,6 +247,21 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
     }
 }
 
+/// Tempo of a whole audio file (the full mix right after import, or the drum stem).
+enum TempoDetector {
+    static func estimate(_ url: URL) -> (bpm: Double, offset: Int64)? {
+        guard let f = try? AVAudioFile(forReading: url),
+              let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 262_144) else { return nil }
+        var beat = BeatTracker()
+        while (try? f.read(into: buf)) != nil, buf.frameLength > 0 {
+            let L = buf.floatChannelData![0]
+            let R = buf.floatChannelData![f.processingFormat.channelCount > 1 ? 1 : 0]
+            beat.feed(L, R, Int(buf.frameLength))
+        }
+        return beat.estimate()
+    }
+}
+
 /// Tempo and first-beat estimate from the drum stem (onset envelope autocorrelation, 10 ms frames).
 struct BeatTracker {
     private var env: [Float] = []
