@@ -86,11 +86,22 @@ struct LibraryView: View {
                 } header: { Text("While YourBeat plays") } footer: {
                     Text("Notification sounds and calls can't be blocked by an app. Turn on a Focus, such as Do Not Disturb, in Control Center for a quiet practice session.")
                 }
-                Section("Getting songs in") {
+                Section {
+                    SplitModePicker()
+                    NavigationLink { SplitLogView() } label: { Label("Last split log", systemImage: "doc.text.magnifyingglass") }
+                } header: { Text("Splitting") } footer: {
+                    Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and more memory, and iOS may stop it.")
+                }
+                Section {
                     Label("Apple Music streaming songs are copy-protected and can't be used. Songs bought on the iTunes Store, and files you own, work.", systemImage: "info.circle")
                         .font(.footnote).foregroundStyle(.secondary)
                     Label("Listen and record captures a song playing on another device through the mic.", systemImage: "mic")
                         .font(.footnote).foregroundStyle(.secondary)
+                } header: { Text("Getting songs in") } footer: {
+                    Text(AppVersion.text)
+                        .font(.footnote.monospacedDigit())
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
                 }
             }
             .navigationTitle("YourBeat")
@@ -143,10 +154,10 @@ struct LibraryView: View {
         guard let file = d.string(forKey: "splitInProgress") else { return }
         d.removeObject(forKey: "splitInProgress")
         if file == ModelSpec.full.file {
-            d.set(true, forKey: "forceLiteModel")
-            error = "The last split was stopped by iOS because it needed more memory than this iPhone allows. YourBeat will now use its low-memory mode, which splits in shorter pieces. Try the split again."
+            d.set(SplitMode.lite.rawValue, forKey: SplitMode.key)
+            error = "The last split was stopped by iOS because it needed more memory than this iPhone allows. YourBeat has switched Split mode back to Low memory, which splits in shorter pieces. Try the split again. The Last split log on the song list shows where it stopped."
         } else {
-            error = "The last split was stopped by iOS, probably for memory. Close other apps and try again, or split on a computer and import a stem pack."
+            error = "The last split was stopped by iOS, probably for memory. Close other apps and try again, or split on a computer and import a stem pack. The Last split log on the song list shows where it stopped."
         }
     }
 
@@ -271,5 +282,16 @@ struct OtherAudioPicker: View {
             ForEach(PlayerEngine.OtherAudio.allCases) { Text($0.label).tag($0.rawValue) }
         }
         .onChange(of: otherAudio) { _, _ in PlayerEngine.activateSession() }
+    }
+}
+
+struct SplitModePicker: View {
+    @State private var mode = SplitMode.current
+    var body: some View {
+        Picker("Split mode", selection: $mode) {
+            ForEach(SplitMode.allCases) { Text($0.label).tag($0) }
+        }
+        .onChange(of: mode) { _, m in UserDefaults.standard.set(m.rawValue, forKey: SplitMode.key) }
+        .onAppear { mode = SplitMode.current }
     }
 }

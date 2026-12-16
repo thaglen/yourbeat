@@ -25,10 +25,20 @@ struct ModelSpec {
     static let liteNeed: UInt64 = 1_600 * 1_048_576
 
     /// Picks the best model that fits in the memory iOS lets this app use right now.
-    static func choose() -> ModelSpec {
-        let available = UInt64(yb_available_memory())
-        if UserDefaults.standard.bool(forKey: "forceLiteModel") { return .lite }
-        return available == 0 || available > full.neededBytes ? .full : .lite
+    static func choose() -> ModelSpec { SplitMode.current == .full ? .full : .lite }
+}
+
+/// The "Split mode" setting. Low memory is the default: the 7.8 s model was stopped by iOS even
+/// on an iPhone 17 Pro Max. After iOS stops a split, the app switches back to low memory.
+enum SplitMode: String, CaseIterable, Identifiable {
+    case lite, full
+    var id: String { rawValue }
+    var label: String { self == .full ? "Best quality" : "Low memory" }
+    static let key = "splitMode"
+    static var current: SplitMode {
+        let d = UserDefaults.standard
+        if let v = d.string(forKey: key), let m = SplitMode(rawValue: v) { return m }
+        return .lite
     }
 }
 
@@ -44,6 +54,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
     var cancelled = false
     private var onProgress: ((Phase) -> Void)?
     private var downloadCont: CheckedContinuation<URL, Error>?
+    private var loggedStep = 0
 
     var modelReady: Bool {
         let size = (try? FileManager.default.attributesOfItem(atPath: spec.localURL.path)[.size] as? Int64) ?? 0
@@ -53,7 +64,8 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
     // MARK: model download
 
     func ensureModel(progress: @escaping (Phase) -> Void) async throws {
-        if modelReady { return }
+        if modelReady { SplitLog.add("Model already downloaded"); return }
+        SplitLog.add("Downloading the model from \(spec.url.host ?? "")")
         onProgress = progress
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -66,6 +78,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         try? FileManager.default.removeItem(at: spec.localURL)
         try FileManager.default.moveItem(at: tmp, to: spec.localURL)
         guard modelReady else { throw AudioFileError.readFailed("the model download was incomplete. Try again.") }
+        SplitLog.add("Model downloaded and checked")
         var u = spec.localURL
         var rv = URLResourceValues(); rv.isExcludedFromBackup = true
         try? u.setResourceValues(rv)
@@ -74,6 +87,8 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         if cancelled { downloadTask.cancel(); return }
         let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : spec.size
+        let step = Int(totalBytesWritten * 5 / max(total, 1))
+        if step > loggedStep { loggedStep = step; SplitLog.add("Download \(step * 20)%") }
         onProgress?(.download(Double(totalBytesWritten) / Double(total)))
     }
 
@@ -102,13 +117,17 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         let t0 = Date()
         progress(.loading)
         var errBuf = [CChar](repeating: 0, count: 1024)
-        let threads = Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 1)))
-        guard let session = yb_session_create(spec.localURL.path, threads, 0, lowMemory ? 1 : 0, &errBuf, Int32(errBuf.count)) else {
-            throw AudioFileError.readFailed("couldn't start the model: " + String(cString: errBuf))
-        }
-        defer { yb_session_release(session) }
+        let threads = Int32(max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2)))
         let sampler = PeakSampler()
         defer { sampler.stop() }
+        SplitLog.add("Starting the model, \(threads) threads")
+        guard let session = yb_session_create(spec.localURL.path, threads, 0, lowMemory ? 1 : 0, &errBuf, Int32(errBuf.count)) else {
+            let msg = String(cString: errBuf)
+            SplitLog.add("Model failed to start: \(msg)")
+            throw AudioFileError.readFailed("couldn't start the model: " + msg)
+        }
+        defer { yb_session_release(session) }
+        SplitLog.add("Model started")
 
         // read the whole song (float, 2 ch) — about 85 MB for 4 minutes
         let src = try AVAudioFile(forReading: Paths.original(songId))
@@ -117,6 +136,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
             throw AudioFileError.readFailed("not enough memory")
         }
         try src.read(into: full, frameCount: AVAudioFrameCount(N))
+        SplitLog.add("Song read into memory, \(N) frames")
         let L = full.floatChannelData![0]
         let R = full.floatChannelData![src.processingFormat.channelCount > 1 ? 1 : 0]
 
@@ -144,12 +164,15 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         var input = [Float](repeating: 0, count: 2 * SEG)
         var output = [Float](repeating: 0, count: 12 * SEG)
         let nSeg = max(1, Int(ceil(Double(max(N - SEG, 0)) / Double(STRIDE))) + 1)
+        SplitLog.add("Splitting in \(nSeg) parts")
         let outBuf = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(SEG))!
         var beat = BeatTracker()
 
         var off = 0
         for s in 0..<nSeg {
-            if cancelled { throw CancellationError() }
+            if cancelled { SplitLog.add("Cancelled"); throw CancellationError() }
+            let ts = Date()
+            if s < 2 { SplitLog.add("Part \(s + 1): running the model") }
             try autoreleasepool {
                 let n = min(SEG, N - off)
                 for i in 0..<(2 * SEG) { input[i] = 0 }
@@ -200,6 +223,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
                 }
             }
             off += STRIDE
+            SplitLog.add(String(format: "Part %d of %d done in %.1f s, peak so far %llu MB", s + 1, nSeg, Date().timeIntervalSince(ts), sampler.peak / 1_048_576))
             let el = Date().timeIntervalSince(t0)
             let left = el / Double(s + 1) * Double(nSeg - s - 1)
             progress(.separating(Double(s + 1) / Double(nSeg), "Part \(s + 1) of \(nSeg), about \(Separator.eta(left)) left"))
@@ -212,6 +236,7 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         }
         try? FileManager.default.removeItem(at: tmpDir)
         let b = beat.estimate()
+        SplitLog.add(String(format: "Finished in %.0f s, peak %llu MB", Date().timeIntervalSince(t0), sampler.peak / 1_048_576))
         return Result(seconds: Date().timeIntervalSince(t0), bpm: b?.bpm, beatOffset: b?.offset ?? 0, peakMB: Int(sampler.peak / 1_048_576))
     }
 
@@ -284,9 +309,12 @@ final class PeakSampler {
 
     init() {
         let t = Thread { [weak self] in
+            var logged: UInt64 = 0
             while let self, self.isRunning {
                 let f = yb_memory_footprint()
                 self.lock.lock(); self._peak = max(self._peak, f); self.lock.unlock()
+                // log every new 100 MB high, so a sudden spike shows up even if iOS stops the app right after
+                if f > logged + 100 * 1_048_576 { logged = f; SplitLog.add("New memory high") }
                 usleep(20_000)
             }
         }

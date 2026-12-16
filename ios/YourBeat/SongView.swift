@@ -195,6 +195,8 @@ struct SongView: View {
         separator = sep
         // if iOS kills the app mid-split, the next launch sees this and switches to the low-memory model
         UserDefaults.standard.set(sep.spec.file, forKey: "splitInProgress")
+        SplitLog.begin(SplitLog.header(spec: sep.spec, songName: s.name, seconds: s.duration))
+        SplitLog.add("Split mode \(SplitMode.current.label)")
         splitting = true
         splitValue = 0
         splitText = "Getting ready…"
@@ -234,6 +236,7 @@ struct SongView: View {
                     alert = "Split into 6 stems in \(Separator.eta(r.seconds))."
                 }
             } catch {
+                SplitLog.add("Stopped with an error: \(error.localizedDescription)")
                 await MainActor.run {
                     UserDefaults.standard.removeObject(forKey: "splitInProgress")
                     UIApplication.shared.isIdleTimerDisabled = false
