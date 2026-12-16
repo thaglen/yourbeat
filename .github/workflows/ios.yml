@@ -3,12 +3,16 @@ on:
   push:
     paths: ['ios/**', '.github/workflows/ios.yml']
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label
+        default: macos-15-intel
 concurrency:
   group: ios-build
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
