@@ -17,6 +17,11 @@ targets:
       - sdk: libc++.tbd
       - sdk: libsqlite3.tbd
       - sdk: libz.tbd
+      - sdk: Network.framework
+      - sdk: Metal.framework
+      - sdk: MetalPerformanceShaders.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.yourbeat.YourBeat

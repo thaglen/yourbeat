@@ -36,7 +36,7 @@ jobs:
           xcodebuild -project YourBeat.xcodeproj -scheme YourBeat -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 \
-            || (grep -E "error:|fatal" build.log | sort -u | head -80; tail -40 build.log; exit 1)
+            || (grep -E "error:|fatal" build.log | sort -u | head -80; grep -oE '"_[A-Za-z0-9_]+", referenced' build.log | sort -u | head -200; tail -40 build.log; exit 1)
           grep -E "warning:" build.log | grep -v "/SourcePackages/" | sort -u | head -40 || true
       - name: Package IPA
         working-directory: ios
