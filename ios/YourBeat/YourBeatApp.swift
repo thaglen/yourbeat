@@ -28,9 +28,14 @@ extension Color {
             return UIColor(red: CGFloat(h >> 16 & 0xff) / 255, green: CGFloat(h >> 8 & 0xff) / 255, blue: CGFloat(h & 0xff) / 255, alpha: 1)
         })
     }
-    static let panel = Color(dark: 0x1a1f25, light: 0xffffff)
-    static let well = Color(dark: 0x232a32, light: 0xe8ebef)       // waveform and fader backgrounds
+    // colours from the Split logo
+    static let stage = Color(dark: 0x12151a, light: 0xf3f5f8)       // screen background
+    static let stageTop = Color(dark: 0x1c2229, light: 0xffffff)    // top of the background glow
+    static let panel = Color(dark: 0x1a1f26, light: 0xffffff)
+    static let panelEdge = Color(dark: 0x262e38, light: 0xe2e6ec)
+    static let well = Color(dark: 0x2a323c, light: 0xe8ebef)       // waveform and fader backgrounds
     static let idleBar = Color(dark: 0x4a5562, light: 0xb3bcc7)
+    static let muted = Color(hex: 0x7d8896)
     static let accentOrange = Color(hex: 0xff7a45)
 }
 
@@ -41,14 +46,86 @@ extension UTType {
 struct Card<Content: View>: View {
     var title: String
     @ViewBuilder var content: Content
+
+    /// Each card gets an icon and one of the logo's stem colours.
+    private static var style: [String: (String, UInt32)] {[
+        "Mixer": ("slider.vertical.3", 0xff9f43), "Game mode": ("gamecontroller.fill", 0x1dd1a1),
+        "Lyrics": ("text.quote", 0xff6b9a), "Chords": ("pianokeys", 0xa29bfe),
+        "Speed and key": ("gauge.with.needle", 0x54a0ff), "Loop and markers": ("repeat", 0xfeca57),
+        "Metronome and count-in": ("metronome", 0xfeca57), "Saved mixes": ("square.stack.3d.up.fill", 0xff9f43),
+        "Song": ("music.note", 0x7d8896), "Split into stems": ("wand.and.stars", 0xff7a45),
+    ]}
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        let st = Card.style[title] ?? ("circle.fill", 0x7d8896)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: st.0).font(.caption.weight(.bold)).foregroundStyle(Color(hex: st.1))
+                    .frame(width: 24, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: st.1).opacity(0.16)))
+                Text(title).font(.subheadline.weight(.bold))
+            }
             content
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.panel))
+        .background(RoundedRectangle(cornerRadius: 18).fill(Color.panel))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.panelEdge, lineWidth: 1))
+    }
+}
+
+/// The screen background: the logo's dark stage with a soft glow at the top.
+struct StageBackground: View {
+    var body: some View {
+        RadialGradient(colors: [Color.stageTop, Color.stage], center: UnitPoint(x: 0.5, y: 0.0), startRadius: 0, endRadius: 520)
+            .ignoresSafeArea()
+    }
+}
+
+/// The Split logo: six stem lines that start together and fan out.
+struct LogoMark: View {
+    var lineWidth: CGFloat = 3
+    private static let colors: [UInt32] = [0xff6b9a, 0x54a0ff, 0xfeca57, 0xa29bfe, 0xff9f43, 0x1dd1a1]
+    var body: some View {
+        Canvas { ctx, size in
+            let sx = size.width / 632, sy = size.height / 540
+            for (i, c) in LogoMark.colors.enumerated() {
+                let y0 = 387 + 50 * CGFloat(i) - 242, y1 = 242 + 108 * CGFloat(i) - 242
+                var p = Path()
+                p.move(to: CGPoint(x: 0, y: y0 * sy))
+                p.addLine(to: CGPoint(x: 196 * sx, y: y0 * sy))
+                p.addCurve(to: CGPoint(x: 484 * sx, y: y1 * sy), control1: CGPoint(x: 344 * sx, y: y0 * sy), control2: CGPoint(x: 364 * sx, y: y1 * sy))
+                p.addLine(to: CGPoint(x: 632 * sx, y: y1 * sy))
+                ctx.stroke(p, with: .color(Color(hex: c)), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            }
+        }
+        .padding(lineWidth / 2)
+    }
+}
+
+struct Wordmark: View {
+    var size: CGFloat = 22
+    var body: some View {
+        HStack(spacing: 8) {
+            LogoMark(lineWidth: max(2, size / 9)).frame(width: size * 1.25, height: size * 1.05)
+            (Text("Your").foregroundStyle(Color.primary) + Text("Beat").foregroundStyle(Color.accentOrange))
+                .font(.system(size: size, weight: .heavy, design: .rounded))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("YourBeat")
+    }
+}
+
+/// Six small bars in the stem colours: a split song at a glance.
+struct StemStrip: View {
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(Array(Stem.displayOrder.enumerated()), id: \.offset) { i, s in
+                Capsule().fill(Color(hex: s.colorHex)).frame(width: 4, height: CGFloat(8 + (i * 5) % 11))
+            }
+        }
+        .frame(height: 18)
+        .accessibilityLabel("Split into 6 stems")
     }
 }
 
@@ -154,6 +231,9 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("YourBeat")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollContentBackground(.hidden)
+            .background(StageBackground())
             .searchable(text: $search, prompt: "Search songs, artists, folders")
             .sheet(item: $editing) { s in
                 SongDetailsSheet(song: s) { name, artist in
@@ -173,6 +253,7 @@ struct LibraryView: View {
             .onAppear(perform: checkInterruptedSplit)
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
             .toolbar {
+                ToolbarItem(placement: .principal) { Wordmark(size: 20) }
                 ToolbarItemGroup(placement: .topBarLeading) {
                     NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
                     NavigationLink { ScoresView() } label: { Image(systemName: "trophy") }
@@ -451,11 +532,15 @@ struct SongRow: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Text(song.separated ? "6 stems" : "not split")
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(song.separated ? Color.green.opacity(0.18) : Color.gray.opacity(0.2)))
-                .foregroundStyle(song.separated ? .green : .secondary)
+            if song.separated {
+                StemStrip()
+            } else {
+                Text("not split")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.gray.opacity(0.2)))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -516,6 +601,8 @@ struct SettingsView: View {
                 Text(AppVersion.text).font(.footnote.monospacedDigit()).frame(maxWidth: .infinity)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(StageBackground())
         .navigationTitle("Settings")
     }
 }

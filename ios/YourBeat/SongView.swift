@@ -20,6 +20,7 @@ struct SongView: View {
     @State private var newName = ""
     @State private var detecting = false
     @State private var autoLyrics = false
+    @State private var findingChords = false
 
     var body: some View {
         Group {
@@ -39,6 +40,9 @@ struct SongView: View {
                                 }
                             }
                         }
+                        if song.separated && !splitting {
+                            ChordsCard(song: song, finding: findingChords, onFind: findChords) { player.seek(to: $0) }
+                        }
                         if !splitting {
                             LyricsCard(song: song, player: player, autoWrite: $autoLyrics) { text, times, ai in
                                 update { $0.lyrics = text; $0.lyricTimes = times; $0.lyricsByAI = ai }
@@ -55,6 +59,7 @@ struct SongView: View {
                     .frame(maxWidth: 900)
                     .frame(maxWidth: .infinity)
                 }
+                .background(StageBackground())
                 .navigationTitle(song.name)
                 .navigationBarTitleDisplayMode(.inline)
             } else {
@@ -140,6 +145,9 @@ struct SongView: View {
                 VStack(spacing: 4) {
                     Waveform(song: s, frame: frame) { f in player.seek(to: f) }
                         .frame(height: 110)
+                    if let ch = s.chords, !ch.isEmpty {
+                        ChordLane(chords: ch, frame: frame, semis: s.state.semis, bpm: s.bpm, rate: s.state.tempo)
+                    }
                     HStack {
                         Text(formatTime(Double(frame) / kSampleRate, tenths: true))
                         Spacer()
@@ -258,6 +266,7 @@ struct SongView: View {
                     }
                     alert = "Split into 6 stems in \(Separator.eta(r.seconds))." + ((song?.lyrics ?? "").isEmpty ? " YourBeat is now writing the lyrics from the vocals." : "")
                     autoLyrics = true
+                    findChords()
                 }
             } catch {
                 SplitLog.add("Stopped with an error: \(error.localizedDescription)")
@@ -466,6 +475,17 @@ struct SongView: View {
             }
             Text(tempoNote(s) + "Tap along to set the tempo, and press “Beat 1 is now” on a downbeat while playing to line up the click.")
                 .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func findChords() {
+        guard let s = song, s.separated, !findingChords else { return }
+        findingChords = true
+        let id = s.id, len = s.length, bpm = s.bpm, off = s.beatOffset
+        Task {
+            let r = await Task.detached(priority: .userInitiated) { try? ChordDetector.detect(songId: id, length: len, bpm: bpm, beatOffset: off) }.value
+            findingChords = false
+            if let r { update { $0.chords = r } } else { alert = "Couldn't find the chords in this song." }
         }
     }
 

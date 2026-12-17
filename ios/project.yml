@@ -25,8 +25,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.yourbeat.YourBeat
-        MARKETING_VERSION: "0.5.1"
-        CURRENT_PROJECT_VERSION: "8"
+        MARKETING_VERSION: "0.6.0"
+        CURRENT_PROJECT_VERSION: "9"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: YourBeat/YourBeat-Bridging-Header.h

@@ -98,6 +98,8 @@ struct ScoresView: View {
                 Text("Leaderboards with other players come with Game Center in the App Store version. You can keep your scores private in Settings.")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(StageBackground())
         .navigationTitle("Scores")
     }
 
