@@ -127,14 +127,14 @@ jobs:
           APP=$(find build/Build/Products -name "YourBeat.app" -maxdepth 3 | head -1)
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 15
+          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 45
           xcrun simctl io "$UDID" screenshot shots/1-library.png
           xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst; sleep 12
+          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst; sleep 45
           xcrun simctl io "$UDID" screenshot shots/2-song.png
           xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
           xcrun simctl ui "$UDID" appearance light
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 10
+          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 20
           xcrun simctl io "$UDID" screenshot shots/3-library-light.png
       - name: Collect crash reports
         if: always()
