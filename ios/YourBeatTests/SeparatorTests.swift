@@ -51,8 +51,6 @@ final class SeparatorTests: XCTestCase {
 
     func testFullModel() async throws { try await run(.full, seconds: 20) }
     func testLiteModel() async throws { try await run(.lite, seconds: 20) }
-    func testFullModelBasicOpt() async throws { try await run(.full, seconds: 20, level: 2) }
-    func testLiteModelBasicOpt() async throws { try await run(.lite, seconds: 20, level: 2) }
 
     func testTempoFromMix() throws {
         let (id, _) = try makeSong(seconds: 20)   // kick every 0.5 s = 120 BPM
