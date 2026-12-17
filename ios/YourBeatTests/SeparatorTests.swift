@@ -8,7 +8,7 @@ final class SeparatorTests: XCTestCase {
         let id = "test-\(UUID().uuidString)"
         try FileManager.default.createDirectory(at: Paths.dir(id), withIntermediateDirectories: true)
         let frames = Int(seconds * kSampleRate)
-        let file = try AVAudioFile(forWriting: Paths.original(id), settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let file = try AVAudioFile(forWriting: Paths.original(id), settings: audioSettings(for: Paths.original(id)), commonFormat: .pcmFormatFloat32, interleaved: false)
         let buf = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(frames))!
         buf.frameLength = AVAudioFrameCount(frames)
         let L = buf.floatChannelData![0], R = buf.floatChannelData![1]
@@ -35,7 +35,7 @@ final class SeparatorTests: XCTestCase {
         var energy: [Double] = []
         for k in 0..<6 {
             let f = try AVAudioFile(forReading: Paths.stem(id, k))
-            XCTAssertEqual(f.length, Int64(frames), "stem \(k) length")
+            XCTAssertLessThanOrEqual(abs(f.length - Int64(frames)), 2048, "stem \(k) length \(f.length) vs \(frames)")
             let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length))!
             try f.read(into: b)
             var e = 0.0
@@ -58,6 +58,37 @@ final class SeparatorTests: XCTestCase {
         let t = TempoDetector.estimate(Paths.original(id))
         print("tempo from mix: \(t?.bpm ?? 0) BPM")
         XCTAssertEqual(t?.bpm ?? 0, 120, accuracy: 2)
+    }
+
+    /// Compressed files must stay sample-aligned, or stems, click and lyrics drift apart.
+    func testCompressedTimingAndSize() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aac-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let frames = Int(30 * kSampleRate), mark = 300_000
+        let caf = dir.appendingPathComponent("x.caf"), m4a = dir.appendingPathComponent("x.m4a")
+        do {
+            let f = try AVAudioFile(forWriting: caf, settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            let b = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(frames))!
+            b.frameLength = AVAudioFrameCount(frames)
+            for i in 0..<frames {
+                let music = Float(sin(2 * .pi * 330 * Double(i) / kSampleRate) * 0.1)
+                let click: Float = (i >= mark && i < mark + 64) ? 0.9 : 0
+                b.floatChannelData![0][i] = music + click; b.floatChannelData![1][i] = music + click
+            }
+            try f.write(from: b)
+        }
+        try transcode(caf, to: m4a)
+        let r = try AVAudioFile(forReading: m4a)
+        let b = AVAudioPCMBuffer(pcmFormat: r.processingFormat, frameCapacity: AVAudioFrameCount(r.length))!
+        try r.read(into: b)
+        var peakAt = 0; var peak: Float = 0
+        for i in 0..<Int(b.frameLength) where abs(b.floatChannelData![0][i]) > peak { peak = abs(b.floatChannelData![0][i]); peakAt = i }
+        let raw = StorageInfo.size(caf), small = StorageInfo.size(m4a)
+        print("compressed: length \(r.length) vs \(frames), click at \(peakAt) vs \(mark), size \(raw / 1024) KB -> \(small / 1024) KB")
+        XCTAssertLessThanOrEqual(abs(peakAt - mark), 64)
+        XCTAssertLessThanOrEqual(abs(r.length - Int64(frames)), 2048)
+        XCTAssertLessThan(small * 4, raw)
     }
 
     func testAvailableMemoryReported() {

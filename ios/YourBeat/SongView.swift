@@ -4,6 +4,9 @@ import UIKit
 struct SongView: View {
     let songId: String
     @EnvironmentObject var library: Library
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDelete = false
+    @State private var deleted = false
     @StateObject private var player = PlayerEngine()
     @State private var song: Song?
     @State private var splitting = false
@@ -67,7 +70,7 @@ struct SongView: View {
             }
         }
         .onAppear(perform: setup)
-        .onDisappear { player.pause(); if let s = song { library.save(s) } }
+        .onDisappear { player.pause(); if !deleted, let s = song { library.save(s) } }
         .alert("YourBeat", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(alert ?? "") }
@@ -123,7 +126,7 @@ struct SongView: View {
     }
 
     private func update(_ change: (inout Song) -> Void) {
-        guard var s = song else { return }
+        guard !deleted, var s = song else { return }
         change(&s)
         song = s
         library.save(s)
@@ -587,6 +590,18 @@ struct SongView: View {
                 }
             }
             .buttonStyle(.bordered)
+            Button(role: .destructive) { confirmDelete = true } label: {
+                Label("Delete song", systemImage: "trash").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .confirmationDialog("Delete \"\(s.name)\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Delete song", role: .destructive) {
+                    player.pause()
+                    deleted = true
+                    library.delete(s)
+                    dismiss()
+                }
+            } message: { Text("This removes the song, its stems, lyrics, chords and scores from this iPhone.") }
         }
     }
 }

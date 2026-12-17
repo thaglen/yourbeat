@@ -133,9 +133,15 @@ enum Paths {
     static var model: URL { support.appendingPathComponent("htdemucs_6s.onnx") }
     static func dir(_ id: String) -> URL { songs.appendingPathComponent(id, isDirectory: true) }
     static func meta(_ id: String) -> URL { dir(id).appendingPathComponent("song.json") }
-    static func original(_ id: String) -> URL { dir(id).appendingPathComponent("original.caf") }
-    static func stem(_ id: String, _ i: Int) -> URL { dir(id).appendingPathComponent("stem\(i).caf") }
-    static func click(_ id: String) -> URL { dir(id).appendingPathComponent("click.caf") }
+    // Songs are stored compressed (.m4a). Songs from builds before 0.6 have raw .caf files,
+    // which are used until they're compressed in Settings › Storage.
+    static func original(_ id: String) -> URL { existing(dir(id), "original") }
+    static func stem(_ id: String, _ i: Int) -> URL { existing(dir(id), "stem\(i)") }
+    static func click(_ id: String) -> URL { existing(dir(id), "click") }
+    private static func existing(_ d: URL, _ name: String) -> URL {
+        let caf = d.appendingPathComponent(name + ".caf")
+        return FileManager.default.fileExists(atPath: caf.path) ? caf : d.appendingPathComponent(name + ".m4a")
+    }
 }
 
 func formatTime(_ sec: Double, tenths: Bool = false) -> String {

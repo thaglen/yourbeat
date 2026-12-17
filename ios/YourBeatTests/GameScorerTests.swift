@@ -21,7 +21,7 @@ final class GameScorerTests: XCTestCase {
         try FileManager.default.createDirectory(at: Paths.dir(id), withIntermediateDirectories: true)
         let frames = Int(seconds * kSampleRate)
         for k in 0..<6 {
-            let f = try AVAudioFile(forWriting: Paths.stem(id, k), settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            let f = try AVAudioFile(forWriting: Paths.stem(id, k), settings: audioSettings(for: Paths.stem(id, k)), commonFormat: .pcmFormatFloat32, interleaved: false)
             let b = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(frames))!
             b.frameLength = AVAudioFrameCount(frames)
             let L = b.floatChannelData![0], R = b.floatChannelData![1]

@@ -156,7 +156,8 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         var writers: [AVAudioFile] = []
         for k in 0..<6 {
-            writers.append(try AVAudioFile(forWriting: tmpDir.appendingPathComponent("stem\(k).caf"), settings: cafSettings,
+            let u = tmpDir.appendingPathComponent("stem\(k).m4a")
+            writers.append(try AVAudioFile(forWriting: u, settings: audioSettings(for: u),
                                            commonFormat: .pcmFormatFloat32, interleaved: false))
         }
         var acc = [Float](repeating: 0, count: 12 * SEG)
@@ -230,9 +231,10 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
         }
         writers.removeAll() // closes the files
         for k in 0..<6 {
-            let dest = Paths.stem(songId, k)
+            let dest = Paths.dir(songId).appendingPathComponent("stem\(k).m4a")
             try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: tmpDir.appendingPathComponent("stem\(k).caf"), to: dest)
+            try? FileManager.default.removeItem(at: Paths.dir(songId).appendingPathComponent("stem\(k).caf"))
+            try FileManager.default.moveItem(at: tmpDir.appendingPathComponent("stem\(k).m4a"), to: dest)
         }
         try? FileManager.default.removeItem(at: tmpDir)
         let b = beat.estimate()

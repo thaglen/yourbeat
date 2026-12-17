@@ -139,6 +139,9 @@ struct LibraryView: View {
     @State private var busy: String? = nil
     @State private var error: String? = nil
     @State private var search = ""
+    @State private var editMode: EditMode = .inactive
+    @State private var selected = Set<String>()
+    @State private var confirmBulkDelete = false
     @AppStorage("librarySort") private var sort = LibrarySort.added.rawValue
     @State private var filter = LibraryFilter.all
     @State private var editing: Song? = nil
@@ -173,7 +176,7 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
+            List(selection: $selected) {
                 if library.songs.isEmpty {
                     Section {
                         Text("No songs yet. Tap + to import a song you own, pick one from your Music library, or record one playing out loud.")
@@ -190,6 +193,7 @@ struct LibraryView: View {
                 Section {
                     ForEach(visibleSongs) { s in
                         NavigationLink(value: s.id) { SongRow(song: s) }
+                            .tag(s.id)
                             .swipeActions(edge: .leading) {
                                 Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
                                     Image(systemName: s.isFavorite ? "star.slash" : "star.fill")
@@ -215,7 +219,7 @@ struct LibraryView: View {
                     if !library.songs.isEmpty && visibleSongs.isEmpty {
                         Text(search.isEmpty ? "No songs here yet." : "No songs match \"\(search)\".")
                     } else if !library.songs.isEmpty {
-                        Text("Swipe right to favorite. Touch and hold a song to move it to a folder or edit its artist.")
+                        Text("Swipe left to delete, or tap Select to remove several. Swipe right to favorite. Touch and hold a song to move it to a folder or edit its artist.")
                     }
                 }
                 Section {
@@ -231,6 +235,28 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("YourBeat")
+            .environment(\.editMode, $editMode)
+            .toolbar {
+                if editMode.isEditing {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button(selected.count == visibleSongs.count ? "Select none" : "Select all") {
+                            selected = selected.count == visibleSongs.count ? [] : Set(visibleSongs.map(\.id))
+                        }
+                        Spacer()
+                        Button(role: .destructive) { confirmBulkDelete = true } label: {
+                            Text(selected.isEmpty ? "Delete" : "Delete \(selected.count)")
+                        }
+                        .disabled(selected.isEmpty)
+                    }
+                }
+            }
+            .confirmationDialog("Delete \(selected.count) song\(selected.count == 1 ? "" : "s")?", isPresented: $confirmBulkDelete, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) {
+                    for id in selected { if let s = library.song(id) { library.delete(s) } }
+                    selected = []
+                    editMode = .inactive
+                }
+            } message: { Text("This removes them, with their stems, lyrics, chords and scores, from this iPhone.") }
             .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(.hidden)
             .background(StageBackground())
@@ -262,6 +288,14 @@ struct LibraryView: View {
                             ForEach(LibrarySort.allCases) { Text($0.label).tag($0.rawValue) }
                         }
                     } label: { Image(systemName: "arrow.up.arrow.down.circle") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !library.songs.isEmpty {
+                        Button(editMode.isEditing ? "Done" : "Select") {
+                            withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                            selected = []
+                        }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -595,6 +629,9 @@ struct SettingsView: View {
                 NavigationLink { SplitLogView() } label: { Label("Last split log", systemImage: "doc.text.magnifyingglass") }
             } header: { Text("Splitting") } footer: {
                 Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and more memory, and iOS may stop it.")
+            }
+            Section {
+                NavigationLink { StorageView() } label: { Label("Storage", systemImage: "internaldrive") }
             }
             ScorePrivacySection()
             Section { } footer: {

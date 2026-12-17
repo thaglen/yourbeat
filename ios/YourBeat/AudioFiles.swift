@@ -23,6 +23,54 @@ let cafSettings: [String: Any] = [
     AVLinearPCMIsNonInterleaved: false,
 ]
 
+/// How songs and stems are stored. AAC at 192 kbps sounds the same as the raw audio for practice
+/// and takes about a seventh of the space; Lossless (Apple Lossless) keeps every bit at about half.
+enum StorageQuality: String, CaseIterable, Identifiable {
+    case standard, high, lossless
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .standard: return "Standard (AAC 192 kbps)"
+        case .high: return "High (AAC 256 kbps)"
+        case .lossless: return "Lossless (Apple Lossless)"
+        }
+    }
+    /// Approximate megabytes per minute for a split song (original plus 6 stems).
+    var mbPerMinute: Double {
+        switch self { case .standard: return 10.5; case .high: return 13.5; case .lossless: return 45 }
+    }
+    static var current: StorageQuality { StorageQuality(rawValue: UserDefaults.standard.string(forKey: "storageQuality") ?? "") ?? .standard }
+}
+
+/// Settings for writing `url`: compressed for .m4a (by the Storage quality setting), raw PCM for .caf.
+func audioSettings(for url: URL, channels: Int = 2, bitRate: Int? = nil) -> [String: Any] {
+    guard url.pathExtension.lowercased() == "m4a" else {
+        var s = cafSettings; s[AVNumberOfChannelsKey] = channels; return s
+    }
+    let q = StorageQuality.current
+    if q == .lossless && bitRate == nil {
+        return [AVFormatIDKey: kAudioFormatAppleLossless, AVSampleRateKey: kSampleRate, AVNumberOfChannelsKey: channels,
+                AVEncoderBitDepthHintKey: 16]
+    }
+    return [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: kSampleRate, AVNumberOfChannelsKey: channels,
+            AVEncoderBitRateKey: bitRate ?? (q == .high ? 256_000 : 192_000)]
+}
+
+/// Re-encodes `src` into `dest` (format by `dest`'s extension), chunk by chunk.
+func transcode(_ src: URL, to dest: URL, bitRate: Int? = nil) throws {
+    let input = try AVAudioFile(forReading: src)
+    let fmt = input.processingFormat
+    try? FileManager.default.removeItem(at: dest)
+    let out = try AVAudioFile(forWriting: dest, settings: audioSettings(for: dest, channels: Int(fmt.channelCount), bitRate: bitRate),
+                              commonFormat: .pcmFormatFloat32, interleaved: false)
+    guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 262_144) else { return }
+    while true {
+        try input.read(into: buf)
+        if buf.frameLength == 0 { break }
+        try out.write(from: buf)
+    }
+}
+
 let floatStereo = AVAudioFormat(standardFormatWithSampleRate: kSampleRate, channels: 2)!
 
 struct PeakBuilder {
@@ -66,7 +114,7 @@ enum AudioImporter {
         guard reader.startReading() else { throw AudioFileError.readFailed(reader.error?.localizedDescription ?? "unknown") }
 
         try? FileManager.default.removeItem(at: dest)
-        let file = try AVAudioFile(forWriting: dest, settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let file = try AVAudioFile(forWriting: dest, settings: audioSettings(for: dest), commonFormat: .pcmFormatFloat32, interleaved: false)
         var peaks = PeakBuilder(expectedFrames: Int64(max(1, duration) * kSampleRate))
         var total: Int64 = 0
         while let sb = out.copyNextSampleBuffer() {
@@ -107,7 +155,7 @@ enum ClickTrack {
     /// Writes a full-length click track that follows the song's beat grid.
     static func write(to url: URL, length: Int64, bpm: Double, offset: Int64, beatsPerBar: Int) throws {
         try? FileManager.default.removeItem(at: url)
-        let file = try AVAudioFile(forWriting: url, settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let file = try AVAudioFile(forWriting: url, settings: audioSettings(for: url), commonFormat: .pcmFormatFloat32, interleaved: false)
         let beatLen = 60.0 / bpm * kSampleRate
         let chunk = 44100
         let buf = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(chunk))!
@@ -190,9 +238,9 @@ enum StemPack {
         try fm.createDirectory(at: Paths.dir(id), withIntermediateDirectories: true)
         let chunk = 65536
         // the original is rebuilt as the sum of the stems, chunk by chunk
-        let mix = try AVAudioFile(forWriting: Paths.original(id), settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let mix = try AVAudioFile(forWriting: Paths.original(id), settings: audioSettings(for: Paths.original(id)), commonFormat: .pcmFormatFloat32, interleaved: false)
         var writers: [AVAudioFile] = []
-        for k in 0..<6 { writers.append(try AVAudioFile(forWriting: Paths.stem(id, k), settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)) }
+        for k in 0..<6 { writers.append(try AVAudioFile(forWriting: Paths.stem(id, k), settings: audioSettings(for: Paths.stem(id, k)), commonFormat: .pcmFormatFloat32, interleaved: false)) }
         var peaks = PeakBuilder(expectedFrames: h.length)
         let stemBytes = UInt64(h.length) * 4
         var pos: Int64 = 0
