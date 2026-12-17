@@ -19,6 +19,7 @@ struct SongView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var detecting = false
+    @State private var autoLyrics = false
 
     var body: some View {
         Group {
@@ -38,8 +39,10 @@ struct SongView: View {
                                 }
                             }
                         }
-                        LyricsCard(song: song, player: player) { text, times in
-                            update { $0.lyrics = text; $0.lyricTimes = times }
+                        if !splitting {
+                            LyricsCard(song: song, player: player, autoWrite: $autoLyrics) { text, times, ai in
+                                update { $0.lyrics = text; $0.lyricTimes = times; $0.lyricsByAI = ai }
+                            }
                         }
                         speedKey(song)
                         loopMarkers(song)
@@ -253,7 +256,8 @@ struct SongView: View {
                         try? FileManager.default.removeItem(at: Paths.click(cur.id))
                         loadTracks(cur, at: 0)
                     }
-                    alert = "Split into 6 stems in \(Separator.eta(r.seconds))."
+                    alert = "Split into 6 stems in \(Separator.eta(r.seconds))." + ((song?.lyrics ?? "").isEmpty ? " YourBeat is now writing the lyrics from the vocals." : "")
+                    autoLyrics = true
                 }
             } catch {
                 SplitLog.add("Stopped with an error: \(error.localizedDescription)")

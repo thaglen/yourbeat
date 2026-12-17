@@ -1,11 +1,15 @@
 import SwiftUI
 
-/// Lyrics you paste or type in. Lyrics are copyrighted, so YourBeat doesn't download them;
-/// you can copy them from a site you have access to. Tap along once to sync them to the song.
+/// Lyrics for singing along: written on the iPhone from the separated vocals (already synced),
+/// or pasted in and synced by tapping along once. YourBeat never downloads lyrics.
 struct LyricsCard: View {
     let song: Song
     @ObservedObject var player: PlayerEngine
-    var onSave: (String?, [Int64]?) -> Void
+    @Binding var autoWrite: Bool
+    var onSave: (String?, [Int64]?, Bool) -> Void
+
+    @State private var writing = false
+    @State private var problem: String?
 
     @State private var editing = false
     @State private var syncing = false
@@ -18,13 +22,30 @@ struct LyricsCard: View {
 
     var body: some View {
         Card(title: "Lyrics") {
-            if lines.isEmpty {
-                Text("Paste or type the lyrics to sing along. Sync them once and the current line lights up while the song plays.")
+            if let problem { Text(problem).font(.footnote).foregroundStyle(.red) }
+            if writing {
+                HStack { ProgressView(); Text("Listening to the vocals and writing the lyrics…").font(.footnote) }
+            } else if lines.isEmpty {
+                Text(song.separated
+                     ? "YourBeat can write the lyrics by listening to the vocals, on your iPhone. Or paste them in, and tap along once to sync them."
+                     : "Split the song first and YourBeat can write the lyrics from the vocals. You can also paste them in.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button { editing = true } label: { Label("Add lyrics", systemImage: "text.quote") }.buttonStyle(.bordered)
+                HStack {
+                    if song.separated {
+                        Button { writeLyrics() } label: { Label("Write from vocals", systemImage: "waveform.and.mic") }.buttonStyle(.borderedProminent)
+                    }
+                    Button { editing = true } label: { Label("Paste lyrics", systemImage: "text.quote") }.buttonStyle(.bordered)
+                }
             } else {
+                if song.lyricsByAI == true {
+                    Text("Written from the vocals. Sung words are hard to hear, so some may be wrong. Tap Edit to fix them.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
                     Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
+                    if song.separated && !syncing {
+                        Button { writeLyrics() } label: { Image(systemName: "waveform.and.mic") }.accessibilityLabel("Write again from vocals")
+                    }
                     if syncing {
                         Button { stamp() } label: { Label("Next line", systemImage: "hand.tap") }.buttonStyle(.borderedProminent)
                         Button("Cancel") { syncing = false; stamps = [] }
@@ -63,12 +84,14 @@ struct LyricsCard: View {
                 }
             }
         }
+        .onAppear { checkAuto() }
+        .onChange(of: autoWrite) { _, _ in checkAuto() }
         .sheet(isPresented: $editing) {
             LyricsEditor(text: song.lyrics ?? "") { t in
                 let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
                 // changed text means the old sync no longer lines up
                 let keep = clean == (song.lyrics ?? "") ? song.lyricTimes : nil
-                onSave(clean.isEmpty ? nil : clean, keep)
+                onSave(clean.isEmpty ? nil : clean, keep, keep != nil && song.lyricsByAI == true)
                 editing = false
             }
         }
@@ -81,6 +104,29 @@ struct LyricsCard: View {
         return (t.lastIndex { $0 <= frame }).map { min($0, lines.count - 1) }
     }
 
+    /// Right after a split, write the lyrics if the song has none yet.
+    private func checkAuto() {
+        guard autoWrite else { return }
+        autoWrite = false
+        if song.separated && (song.lyrics ?? "").isEmpty { writeLyrics() }
+    }
+
+    private func writeLyrics() {
+        guard !writing else { return }
+        writing = true
+        problem = nil
+        let id = song.id
+        Task {
+            do {
+                let lines = try await LyricsWriter.write(songId: id)
+                onSave(lines.map(\.text).joined(separator: "\n"), lines.map { Int64($0.start * kSampleRate) }, true)
+            } catch {
+                problem = error.localizedDescription
+            }
+            writing = false
+        }
+    }
+
     private func startSync() {
         stamps = []
         syncing = true
@@ -91,7 +137,7 @@ struct LyricsCard: View {
         stamps.append(player.currentFrame)
         if stamps.count >= lines.count {
             syncing = false
-            onSave(song.lyrics, stamps)
+            onSave(song.lyrics, stamps, song.lyricsByAI == true)
         }
     }
 }

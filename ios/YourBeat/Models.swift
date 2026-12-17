@@ -112,6 +112,7 @@ struct Song: Codable, Identifiable, Hashable {
     var lastOpened: Date? = nil
     var bestScores: [String: Int]? = nil   // game mode: best score per instrument
     var lyrics: String? = nil
+    var lyricsByAI: Bool? = nil            // written from the vocals, not typed in
     var takes: [GameTake]? = nil           // game mode history
     var lyricTimes: [Int64]? = nil         // start frame of each lyric line, once synced
     var bpmSource: String? = nil           // "mix" (detected at import), "drums" (after splitting) or "you" (typed or tapped)

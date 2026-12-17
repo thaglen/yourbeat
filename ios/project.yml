@@ -25,8 +25,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.yourbeat.YourBeat
-        MARKETING_VERSION: "0.4.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.5.0"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: YourBeat/YourBeat-Bridging-Header.h
@@ -38,6 +38,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "YourBeat records songs played out loud so you can split them into parts."
         INFOPLIST_KEY_NSAppleMusicUsageDescription: "YourBeat imports DRM-free songs from your music library so you can split them into parts."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "YourBeat listens to the separated vocals on your iPhone to write out the lyrics."
         INFOPLIST_KEY_UIBackgroundModes: audio
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: NO
