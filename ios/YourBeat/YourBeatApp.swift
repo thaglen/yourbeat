@@ -140,6 +140,8 @@ struct StemStrip: View {
 struct LibraryView: View {
     @EnvironmentObject var library: Library
     @State private var path: [String] = []
+    @State private var showScores = false
+    @State private var showSettings = false
     @State private var showImporter = false
     @State private var importingPack = false
     @State private var showMusic = false
@@ -190,7 +192,7 @@ struct LibraryView: View {
         // Selection only while editing: a List with a selection turns taps into selection instead of opening the song.
         List(selection: listSelection) {
             Section {
-                LibraryHeader(songs: library.songs)
+                LibraryHeader(songs: library.songs, onScores: { showScores = true }, onSettings: { showSettings = true })
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
                     .listRowBackground(Color.clear)
             }
@@ -319,6 +321,8 @@ struct LibraryView: View {
                 if DemoSeed.openFirst, path.isEmpty, let first = library.songs.first(where: { $0.separated }) { path.append(first.id) }
             }
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
+            .navigationDestination(isPresented: $showScores) { ScoresView() }
+            .navigationDestination(isPresented: $showSettings) { SettingsView() }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("") }   // the header below shows the full name and logo
                 ToolbarItemGroup(placement: .topBarLeading) {
@@ -696,13 +700,16 @@ struct SettingsView: View {
 /// Top of the song list: the full logo and name, a summary, and shortcuts.
 struct LibraryHeader: View {
     let songs: [Song]
+    var onScores: () -> Void = {}
+    var onSettings: () -> Void = {}
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Wordmark(size: 34)
             Text(summary).font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 10) {
-                NavigationLink { ScoresView() } label: { tile("Scores", "trophy.fill", 0x1dd1a1) }
-                NavigationLink { SettingsView() } label: { tile("Settings", "gearshape.fill", 0x54a0ff) }
+                // Buttons, not NavigationLinks: inside a List row a NavigationLink gets an extra chevron.
+                Button(action: onScores) { tile("Scores", "trophy.fill", 0x1dd1a1) }
+                Button(action: onSettings) { tile("Settings", "gearshape.fill", 0x54a0ff) }
             }
             .buttonStyle(.plain)
         }
