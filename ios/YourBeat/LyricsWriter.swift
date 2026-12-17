@@ -18,28 +18,47 @@ enum LyricsWriter {
     static func write(songId: String) async throws -> [Line] {
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("vocals-\(songId).caf")
         defer { try? FileManager.default.removeItem(at: wav) }
-        guard try prepareVocals(from: Paths.stem(songId, Stem.vocals.rawValue), to: wav) else {
-            throw Failure(text: "This song has almost no vocals, so there are no lyrics to write.")
-        }
+        let ready: Bool
+        do { ready = try prepareVocals(from: Paths.stem(songId, Stem.vocals.rawValue), to: wav) }
+        catch { throw Failure(text: "Couldn't prepare the vocals (\(describe(error))).") }
+        guard ready else { throw Failure(text: "This song has almost no vocals, so there are no lyrics to write.") }
         var words: [Word] = []
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            words = try await modern(wav)
-        } else {
+        do {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) { words = try await modern(wav) } else { words = try await classic(wav) }
+            #else
             words = try await classic(wav)
+            #endif
+        } catch let f as Failure {
+            throw f
+        } catch {
+            let ns = error as NSError
+            // "No speech detected" from the recogniser
+            if ns.code == 1110 || ns.code == 203 { throw Failure(text: "No words could be made out in the vocals. You can paste the lyrics instead.") }
+            throw Failure(text: "Speech recognition stopped (\(describe(error))). You can paste the lyrics instead.")
         }
-        #else
-        words = try await classic(wav)
-        #endif
         let lines = group(words)
         if lines.isEmpty { throw Failure(text: "No words could be made out in the vocals. You can paste the lyrics instead.") }
         return lines
     }
 
+    private static func describe(_ e: Error) -> String {
+        let ns = e as NSError
+        return "\(ns.domain) \(ns.code)"
+    }
+
     // MARK: audio
 
+    /// Reads the next chunk, never past the end: reading at the end of a file can fail without an error.
+    private static func readChunk(_ f: AVAudioFile, _ buf: AVAudioPCMBuffer, _ chunk: AVAudioFrameCount) throws -> Int {
+        let left = f.length - f.framePosition
+        if left <= 0 { buf.frameLength = 0; return 0 }
+        try f.read(into: buf, frameCount: AVAudioFrameCount(min(Int64(chunk), left)))
+        return Int(buf.frameLength)
+    }
+
     /// Writes the vocals as 16 kHz mono, turned up so quiet singing is clear. Returns false if there are hardly any vocals.
-    private static func prepareVocals(from src: URL, to dest: URL) throws -> Bool {
+    static func prepareVocals(from src: URL, to dest: URL) throws -> Bool {
         let inFile = try AVAudioFile(forReading: src)
         let inFmt = inFile.processingFormat
         let chunk: AVAudioFrameCount = 131_072
@@ -47,8 +66,7 @@ enum LyricsWriter {
         // pass 1: loudness
         var peak: Float = 0, sum: Double = 0, n = 0
         while true {
-            try inFile.read(into: buf, frameCount: chunk)
-            let len = Int(buf.frameLength)
+            let len = try readChunk(inFile, buf, chunk)
             if len == 0 { break }
             for c in 0..<Int(inFmt.channelCount) {
                 let d = buf.floatChannelData![c]
@@ -73,8 +91,7 @@ enum LyricsWriter {
               let res = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: chunk / 2) else { return false }
         var done = false
         while !done {
-            try inFile.read(into: buf, frameCount: chunk)
-            let len = Int(buf.frameLength)
+            let len = try readChunk(inFile, buf, chunk)
             if len == 0 { done = true }
             let L = buf.floatChannelData![0], R = buf.floatChannelData![inFmt.channelCount > 1 ? 1 : 0]
             let M = mono.floatChannelData![0]
