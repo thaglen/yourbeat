@@ -10,7 +10,7 @@ final class LyricsWriterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: Paths.dir(id)) }
         let frames = Int(7.3 * kSampleRate)   // not a whole number of chunks
         let src = Paths.stem(id, Stem.vocals.rawValue)
-        let f = try AVAudioFile(forWriting: src, settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let f = try AVAudioFile(forWriting: src, settings: audioSettings(for: src), commonFormat: .pcmFormatFloat32, interleaved: false)
         let b = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(frames))!
         b.frameLength = AVAudioFrameCount(frames)
         for i in 0..<frames {
