@@ -175,79 +175,90 @@ struct LibraryView: View {
         return list
     }
 
-    var body: some View {
-        NavigationStack(path: $path) {
-            // Selection only while editing: a List with a selection turns taps into selection instead of opening the song.
-            List(selection: editMode.isEditing ? $selected : nil as Binding<Set<String>>?) {
+    /// Selection only while editing: a List with a selection turns taps into selection instead of opening the song.
+    private var listSelection: Binding<Set<String>>? { editMode.isEditing ? $selected : nil }
+
+    private var songList: some View {
+        // Selection only while editing: a List with a selection turns taps into selection instead of opening the song.
+        List(selection: listSelection) {
+            Section {
+                LibraryHeader(songs: library.songs)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+                    .listRowBackground(Color.clear)
+            }
+            if library.songs.isEmpty {
                 Section {
-                    LibraryHeader(songs: library.songs)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
-                        .listRowBackground(Color.clear)
-                }
-                if library.songs.isEmpty {
-                    Section {
-                        Text("No songs yet. Tap + to import a song you own, pick one from your Music library, or record one playing out loud.")
-                            .foregroundStyle(.secondary)
-                            .listRowBackground(Color.panel)
-                    }
-                }
-                if !library.songs.isEmpty {
-                    Section {
-                        LibraryFilterBar(filter: $filter, sort: $sort, folders: library.folders)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-                            .listRowBackground(Color.clear)
-                    }
-                }
-                Section {
-                    ForEach(visibleSongs) { s in
-                        NavigationLink(value: s.id) { SongRow(song: s) }
-                            .tag(s.id)
-                            .listRowBackground(Color.panel)
-                            .listRowSeparatorTint(Color.panelEdge)
-                            .swipeActions(edge: .leading) {
-                                Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
-                                    Image(systemName: s.isFavorite ? "star.slash" : "star.fill")
-                                }.tint(.yellow)
-                            }
-                            .contextMenu {
-                                Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
-                                    Label(s.isFavorite ? "Remove from favorites" : "Add to favorites", systemImage: "star")
-                                }
-                                Menu {
-                                    ForEach(library.folders, id: \.self) { f in
-                                        Button(f) { library.edit(s.id) { $0.folder = f } }
-                                    }
-                                    Button { newFolderFor = s.id; newFolderName = "" } label: { Label("New folder…", systemImage: "folder.badge.plus") }
-                                    if s.folder != nil { Button("Remove from folder") { library.edit(s.id) { $0.folder = nil } } }
-                                } label: { Label("Move to folder", systemImage: "folder") }
-                                Button { editing = s } label: { Label("Edit name and artist", systemImage: "pencil") }
-                                Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") }
-                            }
-                    }
-                    .onDelete { idx in pendingDelete = idx.first.map { visibleSongs[$0] } }  // asks first
-                } header: {
-                    if !library.songs.isEmpty { SectionTitle(text: "Your songs", icon: "music.note.list", color: 0xff7a45) }
-                } footer: {
-                    if !library.songs.isEmpty && visibleSongs.isEmpty {
-                        Text(search.isEmpty ? "No songs here yet." : "No songs match \"\(search)\".")
-                    } else if !library.songs.isEmpty {
-                        Text("Swipe left to delete, or tap Select to remove several. Swipe right to favorite. Touch and hold a song to move it to a folder or edit its artist.")
-                    }
-                }
-                Section {
-                    Label("Apple Music streaming songs are copy-protected and can't be used. Songs bought on the iTunes Store, and files you own, work.", systemImage: "info.circle")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Text("No songs yet. Tap + to import a song you own, pick one from your Music library, or record one playing out loud.")
+                        .foregroundStyle(.secondary)
                         .listRowBackground(Color.panel)
-                    Label("Listen and record captures a song playing on another device through the mic.", systemImage: "mic")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .listRowBackground(Color.panel)
-                } header: { SectionTitle(text: "Getting songs in", icon: "square.and.arrow.down", color: 0x54a0ff) } footer: {
-                    Text(AppVersion.text)
-                        .font(.footnote.monospacedDigit())
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 24)
                 }
             }
+            if !library.songs.isEmpty {
+                Section {
+                    LibraryFilterBar(filter: $filter, sort: $sort, folders: library.folders)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                        .listRowBackground(Color.clear)
+                }
+            }
+            Section {
+                ForEach(visibleSongs) { s in
+                    row(s)
+                }
+                .onDelete { idx in pendingDelete = idx.first.map { visibleSongs[$0] } }  // asks first
+            } header: {
+                if !library.songs.isEmpty { SectionTitle(text: "Your songs", icon: "music.note.list", color: 0xff7a45) }
+            } footer: {
+                if !library.songs.isEmpty && visibleSongs.isEmpty {
+                    Text(search.isEmpty ? "No songs here yet." : "No songs match \"\(search)\".")
+                } else if !library.songs.isEmpty {
+                    Text("Swipe left to delete, or tap Select to remove several. Swipe right to favorite. Touch and hold a song to move it to a folder or edit its artist.")
+                }
+            }
+            Section {
+                Label("Apple Music streaming songs are copy-protected and can't be used. Songs bought on the iTunes Store, and files you own, work.", systemImage: "info.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .listRowBackground(Color.panel)
+                Label("Listen and record captures a song playing on another device through the mic.", systemImage: "mic")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .listRowBackground(Color.panel)
+            } header: { SectionTitle(text: "Getting songs in", icon: "square.and.arrow.down", color: 0x54a0ff) } footer: {
+                Text(AppVersion.text)
+                    .font(.footnote.monospacedDigit())
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 24)
+            }
+        }
+    }
+
+    private func row(_ s: Song) -> some View {
+                    NavigationLink(value: s.id) { SongRow(song: s) }
+                        .tag(s.id)
+                        .listRowBackground(Color.panel)
+                        .listRowSeparatorTint(Color.panelEdge)
+                        .swipeActions(edge: .leading) {
+                            Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
+                                Image(systemName: s.isFavorite ? "star.slash" : "star.fill")
+                            }.tint(.yellow)
+                        }
+                        .contextMenu {
+                            Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
+                                Label(s.isFavorite ? "Remove from favorites" : "Add to favorites", systemImage: "star")
+                            }
+                            Menu {
+                                ForEach(library.folders, id: \.self) { f in
+                                    Button(f) { library.edit(s.id) { $0.folder = f } }
+                                }
+                                Button { newFolderFor = s.id; newFolderName = "" } label: { Label("New folder…", systemImage: "folder.badge.plus") }
+                                if s.folder != nil { Button("Remove from folder") { library.edit(s.id) { $0.folder = nil } } }
+                            } label: { Label("Move to folder", systemImage: "folder") }
+                            Button { editing = s } label: { Label("Edit name and artist", systemImage: "pencil") }
+                            Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") }
+                        }
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            songList
             .navigationTitle("YourBeat")
             .environment(\.editMode, $editMode)
             .toolbar {
