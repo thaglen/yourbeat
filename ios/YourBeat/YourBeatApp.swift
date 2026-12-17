@@ -82,21 +82,29 @@ struct StageBackground: View {
     }
 }
 
-/// The Split logo: six stem lines that start together and fan out.
+/// The YourBeat logo: a speaker outline in the accent orange, with the six stem lines
+/// running flat through its back and bending once to follow the cone. Same geometry as
+/// design/logo/icon-speaker.svg (drawn in a 604 x 680 box).
 struct LogoMark: View {
     var lineWidth: CGFloat = 3
     private static let colors: [UInt32] = [0xff6b9a, 0x54a0ff, 0xfeca57, 0xa29bfe, 0xff9f43, 0x1dd1a1]
     var body: some View {
         Canvas { ctx, size in
-            let sx = size.width / 632, sy = size.height / 540
+            let s = min(size.width / 604, size.height / 680)
+            let ox = (size.width - 604 * s) / 2, oy = (size.height - 680 * s) / 2
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+            // outline: back 0, cone starts at 174, mouth at 604; magnet half-height 140, mouth 340 (centre y 340)
+            var o = Path()
+            o.move(to: pt(604, 0)); o.addLine(to: pt(174, 200)); o.addLine(to: pt(0, 200))
+            o.addLine(to: pt(0, 480)); o.addLine(to: pt(174, 480)); o.addLine(to: pt(604, 680)); o.closeSubpath()
+            let ow = max(30 * s, 1.2)
+            ctx.stroke(o, with: .color(Color.accentOrange), style: StrokeStyle(lineWidth: ow, lineCap: .round, lineJoin: .round))
+            let iw = max(28 * s, 1.1)
             for (i, c) in LogoMark.colors.enumerated() {
-                let y0 = 387 + 50 * CGFloat(i) - 242, y1 = 242 + 108 * CGFloat(i) - 242
+                let k = CGFloat(i) - 2.5
                 var p = Path()
-                p.move(to: CGPoint(x: 0, y: y0 * sy))
-                p.addLine(to: CGPoint(x: 196 * sx, y: y0 * sy))
-                p.addCurve(to: CGPoint(x: 484 * sx, y: y1 * sy), control1: CGPoint(x: 344 * sx, y: y0 * sy), control2: CGPoint(x: 364 * sx, y: y1 * sy))
-                p.addLine(to: CGPoint(x: 632 * sx, y: y1 * sy))
-                ctx.stroke(p, with: .color(Color(hex: c)), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                p.move(to: pt(62, 340 + 38 * k)); p.addLine(to: pt(174, 340 + 38 * k)); p.addLine(to: pt(542, 340 + 96 * k))
+                ctx.stroke(p, with: .color(Color(hex: c)), style: StrokeStyle(lineWidth: iw, lineCap: .round, lineJoin: .round))
             }
         }
         .padding(lineWidth / 2)
@@ -107,7 +115,7 @@ struct Wordmark: View {
     var size: CGFloat = 22
     var body: some View {
         HStack(spacing: 8) {
-            LogoMark(lineWidth: max(2, size / 9)).frame(width: size * 1.25, height: size * 1.05)
+            LogoMark(lineWidth: max(2, size / 9)).frame(width: size * 1.1, height: size * 1.2)
             (Text("Your").foregroundStyle(Color.primary) + Text("Beat").foregroundStyle(Color.accentOrange))
                 .font(.system(size: size, weight: .heavy, design: .rounded))
         }
