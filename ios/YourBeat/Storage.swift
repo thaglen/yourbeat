@@ -45,6 +45,7 @@ struct StorageView: View {
     @State private var modelSize: Int64 = 0
     @State private var working: String?
     @State private var confirmModel = false
+    @State private var pendingDelete: Song?
 
     private var songsTotal: Int64 { sizes.values.reduce(0, +) }
     private var rawSongs: [Song] { library.songs.filter { StorageInfo.hasRawFiles($0.id) } }
@@ -95,7 +96,7 @@ struct StorageView: View {
                         Text(StorageInfo.format(sizes[s.id] ?? 0)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     .swipeActions {
-                        Button(role: .destructive) { library.delete(s); measure() } label: { Label("Delete", systemImage: "trash") }
+                        Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") }
                         if s.separated { Button { offload(s) ; measure() } label: { Label("Remove stems", systemImage: "square.stack.3d.down.right") }.tint(.orange) }
                     }
                 }
@@ -105,6 +106,9 @@ struct StorageView: View {
         .background(StageBackground())
         .navigationTitle("Storage")
         .onAppear(perform: measure)
+        .confirmationDialog("Delete \"\(pendingDelete?.name ?? "")\"?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
+            Button("Delete song", role: .destructive) { if let s = pendingDelete { library.delete(s) }; pendingDelete = nil; measure() }
+        }
         .confirmationDialog("Remove the separation model?", isPresented: $confirmModel, titleVisibility: .visible) {
             Button("Remove (downloads again when you split)", role: .destructive) {
                 for spec in [ModelSpec.full, ModelSpec.lite] { try? FileManager.default.removeItem(at: spec.localURL) }

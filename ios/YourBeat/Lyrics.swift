@@ -38,7 +38,7 @@ struct LyricsCard: View {
                 }
             } else {
                 if song.lyricsByAI == true {
-                    Text("Written from the vocals. Sung words are hard to hear, so some may be wrong. Tap Edit to fix them.")
+                    Text("Written from the vocals. Words with an orange ? were hard to make out, and [?] marks singing where no words could be heard. Tap Edit to fix them.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
@@ -67,7 +67,7 @@ struct LyricsCard: View {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                                        Text(line)
+                                        LyricLineText(line: line)
                                             .font(i == cur ? .title3.bold() : .body)
                                             .foregroundStyle(i == cur ? Color.accentOrange : (cur != nil && i < cur! ? Color.secondary : Color.primary))
                                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -165,6 +165,26 @@ struct LyricsEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { onDone(text) } }
             }
+        }
+    }
+}
+
+/// A lyric line with unsure words and unheard stretches shown in orange.
+struct LyricLineText: View {
+    let line: String
+    var body: some View {
+        line.split(separator: " ", omittingEmptySubsequences: true).enumerated().reduce(Text("")) { acc, item in
+            let (k, raw) = item
+            let w = String(raw)
+            let sep = Text(k == 0 ? "" : " ")
+            if w == LyricsWriter.unclearGap {
+                return acc + sep + Text("[ ? ]").foregroundColor(Color.accentOrange).bold()
+            }
+            if w.hasSuffix(LyricsWriter.unsureMark) {
+                let base = String(w.dropLast(LyricsWriter.unsureMark.count))
+                return acc + sep + Text(base).foregroundColor(Color.accentOrange).italic() + Text("?").foregroundColor(Color.accentOrange).font(.caption2.bold())
+            }
+            return acc + sep + Text(w)
         }
     }
 }

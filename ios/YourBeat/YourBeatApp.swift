@@ -31,8 +31,8 @@ extension Color {
     // colours from the Split logo
     static let stage = Color(dark: 0x12151a, light: 0xf3f5f8)       // screen background
     static let stageTop = Color(dark: 0x1c2229, light: 0xffffff)    // top of the background glow
-    static let panel = Color(dark: 0x1a1f26, light: 0xffffff)
-    static let panelEdge = Color(dark: 0x262e38, light: 0xe2e6ec)
+    static let panel = Color(dark: 0x1e252e, light: 0xffffff)
+    static let panelEdge = Color(dark: 0x313b48, light: 0xdde2e9)
     static let well = Color(dark: 0x2a323c, light: 0xe8ebef)       // waveform and fader backgrounds
     static let idleBar = Color(dark: 0x4a5562, light: 0xb3bcc7)
     static let muted = Color(hex: 0x7d8896)
@@ -142,6 +142,7 @@ struct LibraryView: View {
     @State private var editMode: EditMode = .inactive
     @State private var selected = Set<String>()
     @State private var confirmBulkDelete = false
+    @State private var pendingDelete: Song?
     @AppStorage("librarySort") private var sort = LibrarySort.added.rawValue
     @State private var filter = LibraryFilter.all
     @State private var editing: Song? = nil
@@ -176,16 +177,23 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List(selection: $selected) {
+            // Selection only while editing: a List with a selection turns taps into selection instead of opening the song.
+            List(selection: editMode.isEditing ? $selected : nil as Binding<Set<String>>?) {
+                Section {
+                    LibraryHeader(songs: library.songs)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+                        .listRowBackground(Color.clear)
+                }
                 if library.songs.isEmpty {
                     Section {
                         Text("No songs yet. Tap + to import a song you own, pick one from your Music library, or record one playing out loud.")
                             .foregroundStyle(.secondary)
+                            .listRowBackground(Color.panel)
                     }
                 }
                 if !library.songs.isEmpty {
                     Section {
-                        LibraryFilterBar(filter: $filter, folders: library.folders)
+                        LibraryFilterBar(filter: $filter, sort: $sort, folders: library.folders)
                             .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                             .listRowBackground(Color.clear)
                     }
@@ -194,6 +202,8 @@ struct LibraryView: View {
                     ForEach(visibleSongs) { s in
                         NavigationLink(value: s.id) { SongRow(song: s) }
                             .tag(s.id)
+                            .listRowBackground(Color.panel)
+                            .listRowSeparatorTint(Color.panelEdge)
                             .swipeActions(edge: .leading) {
                                 Button { library.edit(s.id) { $0.favorite = !$0.isFavorite } } label: {
                                     Image(systemName: s.isFavorite ? "star.slash" : "star.fill")
@@ -211,10 +221,12 @@ struct LibraryView: View {
                                     if s.folder != nil { Button("Remove from folder") { library.edit(s.id) { $0.folder = nil } } }
                                 } label: { Label("Move to folder", systemImage: "folder") }
                                 Button { editing = s } label: { Label("Edit name and artist", systemImage: "pencil") }
-                                Button(role: .destructive) { library.delete(s) } label: { Label("Delete", systemImage: "trash") }
+                                Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") }
                             }
                     }
-                    .onDelete { idx in idx.map { visibleSongs[$0] }.forEach(library.delete) }
+                    .onDelete { idx in pendingDelete = idx.first.map { visibleSongs[$0] } }  // asks first
+                } header: {
+                    if !library.songs.isEmpty { SectionTitle(text: "Your songs", icon: "music.note.list", color: 0xff7a45) }
                 } footer: {
                     if !library.songs.isEmpty && visibleSongs.isEmpty {
                         Text(search.isEmpty ? "No songs here yet." : "No songs match \"\(search)\".")
@@ -225,9 +237,11 @@ struct LibraryView: View {
                 Section {
                     Label("Apple Music streaming songs are copy-protected and can't be used. Songs bought on the iTunes Store, and files you own, work.", systemImage: "info.circle")
                         .font(.footnote).foregroundStyle(.secondary)
+                        .listRowBackground(Color.panel)
                     Label("Listen and record captures a song playing on another device through the mic.", systemImage: "mic")
                         .font(.footnote).foregroundStyle(.secondary)
-                } header: { Text("Getting songs in") } footer: {
+                        .listRowBackground(Color.panel)
+                } header: { SectionTitle(text: "Getting songs in", icon: "square.and.arrow.down", color: 0x54a0ff) } footer: {
                     Text(AppVersion.text)
                         .font(.footnote.monospacedDigit())
                         .frame(maxWidth: .infinity)
@@ -257,6 +271,10 @@ struct LibraryView: View {
                     editMode = .inactive
                 }
             } message: { Text("This removes them, with their stems, lyrics, chords and scores, from this iPhone.") }
+            .confirmationDialog("Delete \"\(pendingDelete?.name ?? "")\"?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
+                Button("Delete song", role: .destructive) { if let s = pendingDelete { library.delete(s) }; pendingDelete = nil }
+                Button("Cancel", role: .cancel) { pendingDelete = nil }
+            } message: { Text("This removes the song, its stems, lyrics, chords and scores from this iPhone.") }
             .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(.hidden)
             .background(StageBackground())
@@ -279,15 +297,10 @@ struct LibraryView: View {
             .onAppear(perform: checkInterruptedSplit)
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
             .toolbar {
-                ToolbarItem(placement: .principal) { Wordmark(size: 20) }
+                ToolbarItem(placement: .principal) { Text("") }   // the header below shows the full name and logo
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
-                    NavigationLink { ScoresView() } label: { Image(systemName: "trophy") }
-                    Menu {
-                        Picker("Sort by", selection: $sort) {
-                            ForEach(LibrarySort.allCases) { Text($0.label).tag($0.rawValue) }
-                        }
-                    } label: { Image(systemName: "arrow.up.arrow.down.circle") }
+                    NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+                    NavigationLink { ScoresView() } label: { Image(systemName: "trophy") }.accessibilityLabel("Scores")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if !library.songs.isEmpty {
@@ -529,10 +542,21 @@ enum LibraryFilter: Hashable {
 
 struct LibraryFilterBar: View {
     @Binding var filter: LibraryFilter
+    @Binding var sort: String
     let folders: [String]
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                Menu {
+                    Picker("Sort by", selection: $sort) {
+                        ForEach(LibrarySort.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                } label: {
+                    Label((LibrarySort(rawValue: sort) ?? .added).label, systemImage: "arrow.up.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Capsule().strokeBorder(Color.panelEdge, lineWidth: 1.5))
+                }
                 ForEach([LibraryFilter.all, .favorites, .split, .notSplit] + folders.map { .folder($0) }, id: \.self) { f in
                     Button { filter = f } label: {
                         HStack(spacing: 4) {
@@ -542,6 +566,7 @@ struct LibraryFilterBar: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .background(Capsule().fill(filter == f ? Color.accentOrange : Color.panel))
+                        .overlay(Capsule().strokeBorder(filter == f ? Color.clear : Color.panelEdge, lineWidth: 1))
                         .foregroundStyle(filter == f ? Color.black : Color.primary)
                     }
                     .buttonStyle(.plain)
@@ -556,7 +581,8 @@ struct LibraryFilterBar: View {
 struct SongRow: View {
     let song: Song
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
+            SongTile(song: song)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     if song.isFavorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
@@ -641,5 +667,70 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(StageBackground())
         .navigationTitle("Settings")
+    }
+}
+
+/// Top of the song list: the full logo and name, a summary, and shortcuts.
+struct LibraryHeader: View {
+    let songs: [Song]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Wordmark(size: 34)
+            Text(summary).font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                NavigationLink { ScoresView() } label: { tile("Scores", "trophy.fill", 0x1dd1a1) }
+                NavigationLink { SettingsView() } label: { tile("Settings", "gearshape.fill", 0x54a0ff) }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+    }
+    private var summary: String {
+        if songs.isEmpty { return "Split any song into 6 parts and play along." }
+        let split = songs.filter(\.separated).count
+        return "\(songs.count) song\(songs.count == 1 ? "" : "s") · \(split) split into stems"
+    }
+    private func tile(_ t: String, _ icon: String, _ c: UInt32) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).foregroundStyle(Color(hex: c))
+            Text(t).font(.subheadline.weight(.semibold))
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.panel))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.panelEdge, lineWidth: 1))
+    }
+}
+
+/// A bold section heading with a coloured icon.
+struct SectionTitle: View {
+    let text: String
+    let icon: String
+    let color: UInt32
+    var body: some View {
+        Label { Text(text).font(.headline).foregroundStyle(Color.primary) } icon: {
+            Image(systemName: icon).foregroundStyle(Color(hex: color))
+        }
+        .textCase(nil)
+        .padding(.bottom, 2)
+    }
+}
+
+/// A small square per song with its first letter, in one of the stem colours (stable per song).
+struct SongTile: View {
+    let song: Song
+    private static let palette: [UInt32] = [0xff6b9a, 0x54a0ff, 0xfeca57, 0xa29bfe, 0xff9f43, 0x1dd1a1]
+    var body: some View {
+        let n = song.id.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
+        let c = Color(hex: SongTile.palette[n % 6])
+        Text(String(song.name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased())
+            .font(.system(size: 20, weight: .heavy, design: .rounded))
+            .foregroundStyle(c)
+            .frame(width: 44, height: 44)
+            .background(RoundedRectangle(cornerRadius: 11).fill(c.opacity(0.18)))
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(c.opacity(0.35), lineWidth: 1))
     }
 }

@@ -12,7 +12,11 @@ enum LyricsWriter {
         var errorDescription: String? { text }
     }
 
-    private struct Word { var text: String; var start: Double; var end: Double }
+    private struct Word { var text: String; var start: Double; var end: Double; var confidence: Float = 1 }
+
+    /// Marks in the lyrics text: a word the recogniser wasn't sure of ends with this, and a sung stretch with no words is shown as `unclearGap`.
+    static let unsureMark = "(?)"
+    static let unclearGap = "[?]"
 
     /// Turns the vocal stem into lyric lines with start times (seconds).
     static func write(songId: String) async throws -> [Line] {
@@ -37,6 +41,7 @@ enum LyricsWriter {
             if ns.code == 1110 || ns.code == 203 { throw Failure(text: "No words could be made out in the vocals. You can paste the lyrics instead.") }
             throw Failure(text: "Speech recognition stopped (\(describe(error))). You can paste the lyrics instead.")
         }
+        words = markUnclear(words, wav: wav)
         let lines = group(words)
         if lines.isEmpty { throw Failure(text: "No words could be made out in the vocals. You can paste the lyrics instead.") }
         return lines
@@ -172,7 +177,7 @@ enum LyricsWriter {
                 if let result, result.isFinal {
                     finished = true
                     c.resume(returning: result.bestTranscription.segments.map {
-                        Word(text: $0.substring, start: $0.timestamp, end: $0.timestamp + $0.duration)
+                        Word(text: $0.substring, start: $0.timestamp, end: $0.timestamp + $0.duration, confidence: $0.confidence)
                     })
                 } else if let error {
                     finished = true
@@ -180,6 +185,43 @@ enum LyricsWriter {
                 }
             }
         }
+    }
+
+    // MARK: unclear words
+
+    /// Flags words the recogniser wasn't sure of, and adds a [?] where the vocals are clearly singing but no words came out.
+    private static func markUnclear(_ input: [Word], wav: URL) -> [Word] {
+        var words = input.sorted { $0.start < $1.start }
+        for i in words.indices where words[i].confidence > 0 && words[i].confidence < 0.35 {
+            words[i].text += unsureMark
+        }
+        // loudness every 50 ms of the prepared (normalised) vocals
+        guard let f = try? AVAudioFile(forReading: wav),
+              let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)) else { return words }
+        do { try f.read(into: buf, frameCount: AVAudioFrameCount(f.length)) } catch { return words }
+        let hop = Int(f.processingFormat.sampleRate * 0.05)
+        let x = buf.floatChannelData![0], n = Int(buf.frameLength)
+        var voiced: [Bool] = []
+        var i = 0
+        while i + hop <= n {
+            var e: Float = 0
+            for j in i..<(i + hop) { e += x[j] * x[j] }
+            voiced.append((e / Float(hop)).squareRoot() > 0.05)
+            i += hop
+        }
+        func singing(_ a: Double, _ b: Double) -> Double {
+            let lo = max(0, Int(a / 0.05)), hi = min(voiced.count, Int(b / 0.05))
+            return lo < hi ? Double(voiced[lo..<hi].filter { $0 }.count) * 0.05 : 0
+        }
+        var out: [Word] = []
+        var prevEnd = 0.0
+        for w in words + [Word(text: "", start: Double(voiced.count) * 0.05, end: 0)] {
+            if w.start - prevEnd > 1.0, singing(prevEnd + 0.2, w.start - 0.2) > 0.7 {
+                out.append(Word(text: unclearGap, start: prevEnd + 0.2, end: w.start - 0.2))
+            }
+            if !w.text.isEmpty { out.append(w); prevEnd = w.end }
+        }
+        return out
     }
 
     // MARK: lines
