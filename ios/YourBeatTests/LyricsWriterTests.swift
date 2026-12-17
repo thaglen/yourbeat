@@ -49,3 +49,25 @@ final class LyricsWriterTests: XCTestCase {
         }
     }
 }
+
+final class LyricsHarmonizeTests: XCTestCase {
+    func testChorusCopiesAgree() {
+        let lines = [
+            "Hold on to the night",
+            "Every star is burning bright",
+            "Walking through the city lights",
+            "Hold on to the nite(?)",
+            "Every star is bright",
+            "Something new in a different verse",
+            "Hold on to the night",
+            "Every stair(?) is burning bright",
+        ]
+        let out = LyricsWriter.harmonize(lines)
+        print("lyrics harmonize: " + out.joined(separator: " / "))
+        XCTAssertEqual(out[3], "Hold on to the night")
+        XCTAssertEqual(out[4], "Every star is burning bright")
+        XCTAssertEqual(out[7], "Every star is burning bright")
+        XCTAssertEqual(out[2], lines[2])
+        XCTAssertEqual(out[5], lines[5])
+    }
+}

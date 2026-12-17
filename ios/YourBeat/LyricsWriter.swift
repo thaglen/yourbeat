@@ -42,7 +42,9 @@ enum LyricsWriter {
             throw Failure(text: "Speech recognition stopped (\(describe(error))). You can paste the lyrics instead.")
         }
         words = markUnclear(words, wav: wav)
-        let lines = group(words)
+        var lines = group(words)
+        let fixed = harmonize(lines.map(\.text))
+        for i in lines.indices { lines[i].text = fixed[i] }
         if lines.isEmpty { throw Failure(text: "No words could be made out in the vocals. You can paste the lyrics instead.") }
         return lines
     }
@@ -222,6 +224,96 @@ enum LyricsWriter {
             if !w.text.isEmpty { out.append(w); prevEnd = w.end }
         }
         return out
+    }
+
+    // MARK: repeated lines
+
+    /// Makes lines that repeat (a chorus, a hook) agree with each other. Each copy is recognised on its own,
+    /// so one may miss a word or spell it differently; the words most copies agree on win, and sure words
+    /// count more than words marked (?). Lines that are only somewhat alike are left alone.
+    static func harmonize(_ lines: [String]) -> [String] {
+        let toks = lines.map { $0.split(separator: " ").map(String.init) }
+        let norm = toks.map { $0.map(key) }
+        let n = lines.count
+        var parent = Array(0..<n)
+        func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
+        for i in 0..<n where norm[i].filter({ !$0.isEmpty }).count >= 3 {
+            for j in (i + 1)..<n where norm[j].filter({ !$0.isEmpty }).count >= 3 {
+                let d = distance(norm[i], norm[j])
+                if 1 - Double(d) / Double(max(norm[i].count, norm[j].count)) >= 0.7 { parent[root(j)] = root(i) }
+            }
+        }
+        var out = lines
+        let groups = Dictionary(grouping: 0..<n, by: root).values.filter { $0.count > 1 }
+        for g in groups {
+            // the copy with the most sure words is the reference
+            let ref = g.max { sure(toks[$0]) < sure(toks[$1]) }!
+            var votes = [[String: (Double, String, Bool)]](repeating: [:], count: toks[ref].count)  // key → (weight, word, sure)
+            for i in g {
+                let map = align(norm[ref], norm[i])
+                for (r, j) in map.enumerated() {
+                    guard let j else { votes[r]["", default: (0, "", true)].0 += 1; continue }
+                    let w = toks[i][j], k = norm[i][j]
+                    if w == unclearGap { continue }
+                    let isSure = !w.hasSuffix(unsureMark)
+                    let word = isSure ? w : String(w.dropLast(unsureMark.count))
+                    var v = votes[r][k] ?? (0, word, false)
+                    v.0 += isSure ? 1 : 0.35
+                    if isSure && !v.2 { v.1 = word; v.2 = true }
+                    votes[r][k] = v
+                }
+            }
+            var words: [String] = []
+            for col in votes {
+                guard let best = col.max(by: { $0.value.0 < $1.value.0 }), !best.key.isEmpty else { continue }
+                words.append(best.value.2 ? best.value.1 : best.value.1 + unsureMark)
+            }
+            let text = words.joined(separator: " ")
+            for i in g where !text.isEmpty { out[i] = text.prefix(1).uppercased() + text.dropFirst() }
+        }
+        return out
+    }
+
+    private static func key(_ w: String) -> String {
+        if w == unclearGap { return "" }
+        let base = w.hasSuffix(unsureMark) ? String(w.dropLast(unsureMark.count)) : w
+        return base.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "'" }
+    }
+    private static func sure(_ t: [String]) -> Int { t.filter { !$0.hasSuffix(unsureMark) && $0 != unclearGap }.count }
+
+    /// Word-level edit distance.
+    private static func distance(_ a: [String], _ b: [String]) -> Int {
+        if a.isEmpty { return b.count }
+        var prev = Array(0...b.count)
+        for i in 1...a.count {
+            var cur = [i] + [Int](repeating: 0, count: b.count)
+            for j in stride(from: 1, through: b.count, by: 1) {
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            }
+            prev = cur
+        }
+        return prev[b.count]
+    }
+
+    /// For each word of `a`, the index of the matching (or substituted) word in `b`, or nil if `b` left it out.
+    private static func align(_ a: [String], _ b: [String]) -> [Int?] {
+        let n = a.count, m = b.count
+        var d = [[Int]](repeating: [Int](repeating: 0, count: m + 1), count: n + 1)
+        for i in 0...n { d[i][0] = i }
+        for j in 0...m { d[0][j] = j }
+        if n > 0 && m > 0 {
+            for i in 1...n { for j in 1...m {
+                d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            } }
+        }
+        var map = [Int?](repeating: nil, count: n)
+        var i = n, j = m
+        while i > 0 && j > 0 {
+            if d[i][j] == d[i - 1][j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1) { map[i - 1] = j - 1; i -= 1; j -= 1 }
+            else if d[i][j] == d[i - 1][j] + 1 { i -= 1 }
+            else { j -= 1 }
+        }
+        return map
     }
 
     // MARK: lines
