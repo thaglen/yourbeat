@@ -129,14 +129,21 @@ jobs:
           mkdir -p shots
           xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 15
           xcrun simctl io "$UDID" screenshot shots/1-library.png
-          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat
+          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
           xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst; sleep 12
           xcrun simctl io "$UDID" screenshot shots/2-song.png
-          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat
+          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
           xcrun simctl ui "$UDID" appearance light
           xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 10
           xcrun simctl io "$UDID" screenshot shots/3-library-light.png
+      - name: Collect crash reports
+        if: always()
+        run: |
+          mkdir -p ios/shots
+          find ~/Library/Logs/DiagnosticReports -name "YourBeat*" -exec cp {} ios/shots/ \; 2>/dev/null || true
+          for f in ios/shots/*.ips; do [ -f "$f" ] && head -c 6000 "$f"; done || true
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: screenshots
           path: ios/shots
