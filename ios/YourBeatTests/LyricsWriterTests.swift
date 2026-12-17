@@ -25,4 +25,25 @@ final class LyricsWriterTests: XCTestCase {
         print("lyrics prep: \(r.length) frames at \(r.fileFormat.sampleRate) Hz")
         XCTAssertEqual(Double(r.length) / r.fileFormat.sampleRate, 7.3, accuracy: 0.1)
     }
+
+    /// Records what AVAudioFile does when asked to read at the end of a file (the suspected 0.5.0 bug).
+    func testReadAtEndOfFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("eof-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let f = try AVAudioFile(forWriting: url, settings: cafSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            let b = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: 1000)!
+            b.frameLength = 1000
+            try f.write(from: b)
+        }
+        let r = try AVAudioFile(forReading: url)
+        let buf = AVAudioPCMBuffer(pcmFormat: r.processingFormat, frameCapacity: 4096)!
+        try r.read(into: buf, frameCount: 4096)
+        do {
+            try r.read(into: buf, frameCount: 4096)
+            print("lyrics prep: read at end of file returned \(buf.frameLength) frames, no error")
+        } catch {
+            print("lyrics prep: read at end of file threw \(error)")
+        }
+    }
 }
