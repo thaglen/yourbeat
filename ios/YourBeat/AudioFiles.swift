@@ -64,8 +64,9 @@ func transcode(_ src: URL, to dest: URL, bitRate: Int? = nil) throws {
     let out = try AVAudioFile(forWriting: dest, settings: audioSettings(for: dest, channels: Int(fmt.channelCount), bitRate: bitRate),
                               commonFormat: .pcmFormatFloat32, interleaved: false)
     guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 262_144) else { return }
-    while true {
-        try input.read(into: buf)
+    // read only up to the end: reading at the end of a file throws an empty error on iOS
+    while input.framePosition < input.length {
+        try input.read(into: buf, frameCount: AVAudioFrameCount(min(Int64(buf.frameCapacity), input.length - input.framePosition)))
         if buf.frameLength == 0 { break }
         try out.write(from: buf)
     }
@@ -295,7 +296,12 @@ enum StemPack {
             let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(chunk))!
             var written: Int64 = 0
             while written < song.length {
-                try f.read(into: buf, frameCount: AVAudioFrameCount(min(Int64(chunk), song.length - written)))
+                if f.framePosition >= f.length {
+                    // compressed stems can end a few frames early: pad with silence so every stem has the same length
+                    try fh.write(contentsOf: Data(count: Int(song.length - written) * 4))
+                    break
+                }
+                try f.read(into: buf, frameCount: AVAudioFrameCount(min(Int64(chunk), song.length - written, f.length - f.framePosition)))
                 let n = Int(buf.frameLength)
                 if n == 0 { break }
                 let L = buf.floatChannelData![0], R = buf.floatChannelData![f.processingFormat.channelCount > 1 ? 1 : 0]

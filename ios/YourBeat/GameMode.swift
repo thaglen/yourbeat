@@ -316,8 +316,9 @@ enum GameScorer {
             let chunk: AVAudioFrameCount = 262_144
             guard let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: chunk) else { continue }
             var pos = 0
-            while pos < Int(count) {
-                try f.read(into: buf, frameCount: min(chunk, AVAudioFrameCount(Int(count) - pos)))
+            while pos < Int(count) && f.framePosition < f.length {
+                let left = AVAudioFrameCount(min(Int64(Int(count) - pos), f.length - f.framePosition))
+                try f.read(into: buf, frameCount: min(chunk, left))
                 let n = Int(buf.frameLength)
                 if n == 0 { break }
                 let L = buf.floatChannelData![0]
