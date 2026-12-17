@@ -10,7 +10,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: ios-build
+  group: ios-build-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
