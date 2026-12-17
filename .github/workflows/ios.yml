@@ -98,3 +98,45 @@ jobs:
           xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
             CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|Test Case|crash|Fatal" test.log | head -80; tail -60 test.log; exit 1)
           grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |tempo from|chords found|compressed:|lyrics prep" test.log | head -60
+  screenshots:
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Fetch ONNX Runtime (official Microsoft NuGet package)
+        working-directory: ios
+        run: |
+          curl -sSL -o ort.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg
+          echo "a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db  ort.nupkg" | shasum -a 256 -c -
+          unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
+          mkdir -p Frameworks
+          unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Screenshots in the iPhone simulator
+        working-directory: ios
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if 'Pro Max' in x['name']))")
+          xcodebuild build -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > shots.log 2>&1 || (tail -40 shots.log; exit 1)
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance dark
+          APP=$(find build/Build/Products -name "YourBeat.app" -maxdepth 3 | head -1)
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p shots
+          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 15
+          xcrun simctl io "$UDID" screenshot shots/1-library.png
+          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat
+          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst; sleep 12
+          xcrun simctl io "$UDID" screenshot shots/2-song.png
+          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat
+          xcrun simctl ui "$UDID" appearance light
+          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 10
+          xcrun simctl io "$UDID" screenshot shots/3-library-light.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ios/shots

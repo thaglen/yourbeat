@@ -294,7 +294,11 @@ struct LibraryView: View {
                 }
                 Button("Cancel", role: .cancel) { newFolderFor = nil }
             }
-            .onAppear(perform: checkInterruptedSplit)
+            .onAppear {
+                checkInterruptedSplit()
+                DemoSeed.seed(library)
+                if DemoSeed.openFirst, path.isEmpty, let first = library.songs.first(where: { $0.separated }) { path.append(first.id) }
+            }
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("") }   // the header below shows the full name and logo
