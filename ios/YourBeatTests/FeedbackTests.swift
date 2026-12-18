@@ -4,7 +4,7 @@ import XCTest
 /// Game mode records and lines, the parts a take is scored in, and the lyric editor's timing helpers.
 final class FeedbackTests: XCTestCase {
     private func result(score: Int, timing: Int = 70, streak: Int = 10, hits: Int = 20, expected: Int = 24) -> GameResult {
-        var r = GameResult(stem: .guitar, score: score, timing: timing, notes: 60, hits: hits, expected: expected, extras: 0,
+        var r = GameResult(stem: .guitar, score: score, timing: timing, notes: 40, hits: hits, expected: expected, extras: 0,
                            offsetMs: 10, sections: [], seconds: 30)
         r.longestStreak = streak
         return r
