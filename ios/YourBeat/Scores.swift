@@ -34,7 +34,7 @@ struct ScoresView: View {
     @AppStorage("playerName") private var name = ""
     @State private var stem = "All"
 
-    private struct Row: Identifiable { let id: String; let song: Song; let stem: String; let best: Int; let takes: Int; let streak: Int }
+    private struct Row: Identifiable { let id: String; let song: Song; let stem: String; let best: Int; let takes: Int; let streak: Int; let combo: Int }
 
     private var allTakes: [(Song, GameTake)] {
         library.songs.flatMap { s in (s.takes ?? []).map { (s, $0) } }.filter { stem == "All" || $0.1.stem == stem }
@@ -45,7 +45,7 @@ struct ScoresView: View {
         for s in library.songs {
             let byStem = Dictionary(grouping: s.takes ?? [], by: \.stem)
             for (st, ts) in byStem where stem == "All" || st == stem {
-                out.append(Row(id: s.id + st, song: s, stem: st, best: ts.map(\.score).max() ?? 0, takes: ts.count, streak: Scores.streak(ts)))
+                out.append(Row(id: s.id + st, song: s, stem: st, best: ts.map(\.score).max() ?? 0, takes: ts.count, streak: Scores.streak(ts), combo: ts.compactMap(\.streak).max() ?? 0))
             }
         }
         return out.sorted { $0.best > $1.best }
@@ -87,7 +87,7 @@ struct ScoresView: View {
                             .foregroundStyle(i == 0 ? .yellow : i == 1 ? .gray : i == 2 ? .orange : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(r.song.name).font(.subheadline.bold()).lineLimit(1)
-                            Text("\(r.stem) · \(r.takes) take\(r.takes == 1 ? "" : "s")" + (r.streak > 1 ? " · \(r.streak)-day streak" : ""))
+                            Text("\(r.stem) · \(r.takes) take\(r.takes == 1 ? "" : "s")" + (r.combo > 0 ? " · \(r.combo) in a row" : "") + (r.streak > 1 ? " · \(r.streak)-day streak" : ""))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()

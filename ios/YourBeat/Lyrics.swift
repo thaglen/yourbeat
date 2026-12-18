@@ -1,24 +1,41 @@
 import SwiftUI
 
+/// A change to a song's lyrics, saved by SongView.
+struct LyricsSave {
+    enum Source { case written, pasted, edited, synced, restored }
+    var text: String?
+    var times: [Int64]?
+    var ai: Bool
+    var source: Source
+}
+
+extension Song {
+    /// Non-empty lyric lines, trimmed.
+    var lyricLines: [String] {
+        (lyrics ?? "").components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+}
+
 /// Lyrics for singing along: written on the iPhone from the separated vocals (already synced),
 /// or pasted in and synced by tapping along once. YourBeat never downloads lyrics.
 struct LyricsCard: View {
     let song: Song
     @ObservedObject var player: PlayerEngine
     @Binding var autoWrite: Bool
-    var onSave: (String?, [Int64]?, Bool) -> Void
+    var onSave: (LyricsSave) -> Void
+    var onFullScreen: () -> Void = {}
 
     @State private var writing = false
     @State private var problem: String?
+    @State private var confirmRewrite = false
 
     @State private var editing = false
+    @State private var pasting = false
     @State private var syncing = false
     @State private var stamps: [Int64] = []
     @State private var expanded = true
 
-    private var lines: [String] {
-        (song.lyrics ?? "").components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
+    private var lines: [String] { song.lyricLines }
 
     var body: some View {
         Card(title: "Lyrics") {
@@ -34,17 +51,24 @@ struct LyricsCard: View {
                     if song.separated {
                         Button { writeLyrics() } label: { Label("Write from vocals", systemImage: "waveform.and.mic") }.buttonStyle(.borderedProminent)
                     }
-                    Button { editing = true } label: { Label("Paste lyrics", systemImage: "text.quote") }.buttonStyle(.bordered)
+                    Button { pasting = true } label: { Label("Paste lyrics", systemImage: "text.quote") }.buttonStyle(.bordered)
                 }
             } else {
-                if song.lyricsByAI == true {
+                if song.lyricsEdited == true {
+                    Label("Edited by you and saved", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(Color(hex: 0x1dd1a1))
+                } else if song.lyricsByAI == true {
                     Text("Written from the vocals. Words with an orange ? were hard to make out, and [?] marks singing where no words could be heard. Tap Edit to fix them.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Button { onFullScreen() } label: {
+                    Label("Karaoke: full screen", systemImage: "music.mic").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).tint(Color(hex: 0xff6b9a))
                 HStack {
                     Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
                     if song.separated && !syncing {
-                        Button { writeLyrics() } label: { Image(systemName: "waveform.and.mic") }.accessibilityLabel("Write again from vocals")
+                        Button { if song.lyricsEdited == true { confirmRewrite = true } else { writeLyrics() } } label: { Image(systemName: "waveform.and.mic") }
+                            .accessibilityLabel("Write again from vocals")
                     }
                     if syncing {
                         Button { stamp() } label: { Label("Next line", systemImage: "hand.tap") }.buttonStyle(.borderedProminent)
@@ -73,6 +97,7 @@ struct LyricsCard: View {
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .id(i)
                                             .onTapGesture { if let t = song.lyricTimes, i < t.count { player.seek(to: t[i]) } }
+                                            .onLongPressGesture { editLine = i; editing = true }
                                     }
                                 }
                             }
@@ -80,22 +105,26 @@ struct LyricsCard: View {
                             .onChange(of: cur) { _, c in if let c { withAnimation { proxy.scrollTo(c, anchor: .center) } } }
                         }
                     }
-                    if song.lyricTimes != nil { Text("Tap a line to jump there.").font(.caption).foregroundStyle(.secondary) }
+                    Text(song.lyricTimes != nil ? "Tap a line to jump there. Touch and hold a line to edit it." : "Touch and hold a line to edit it.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
         .onAppear { checkAuto() }
         .onChange(of: autoWrite) { _, _ in checkAuto() }
-        .sheet(isPresented: $editing) {
-            LyricsEditor(text: song.lyrics ?? "") { t in
-                let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
-                // changed text means the old sync no longer lines up
-                let keep = clean == (song.lyrics ?? "") ? song.lyricTimes : nil
-                onSave(clean.isEmpty ? nil : clean, keep, keep != nil && song.lyricsByAI == true)
-                editing = false
-            }
+        .sheet(isPresented: $editing, onDismiss: { editLine = nil }) {
+            LyricsLineEditor(song: song, player: player, focusLine: editLine, onSave: onSave)
         }
+        .sheet(isPresented: $pasting) {
+            LyricsLineEditor(song: song, player: player, startInText: true, onSave: onSave)
+        }
+        .confirmationDialog("Replace your edited lyrics?", isPresented: $confirmRewrite, titleVisibility: .visible) {
+            Button("Write again from the vocals", role: .destructive) { writeLyrics() }
+            Button("Keep my edits", role: .cancel) {}
+        } message: { Text("Writing the lyrics again from the vocals replaces the changes you made.") }
     }
+
+    @State private var editLine: Int?
 
     /// During syncing, show the line being stamped; otherwise the line playing now.
     private func currentLine(_ frame: Int64) -> Int? {
@@ -119,7 +148,7 @@ struct LyricsCard: View {
         Task {
             do {
                 let lines = try await LyricsWriter.write(songId: id)
-                onSave(lines.map(\.text).joined(separator: "\n"), lines.map { Int64($0.start * kSampleRate) }, true)
+                onSave(LyricsSave(text: lines.map(\.text).joined(separator: "\n"), times: lines.map { Int64($0.start * kSampleRate) }, ai: true, source: .written))
             } catch {
                 problem = error.localizedDescription
             }
@@ -137,34 +166,7 @@ struct LyricsCard: View {
         stamps.append(player.currentFrame)
         if stamps.count >= lines.count {
             syncing = false
-            onSave(song.lyrics, stamps, song.lyricsByAI == true)
-        }
-    }
-}
-
-struct LyricsEditor: View {
-    @State var text: String
-    var onDone: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("One line per sung line. Blank lines are ignored.").font(.footnote).foregroundStyle(.secondary)
-                TextEditor(text: $text)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.panel))
-            }
-            .padding()
-            .navigationTitle("Lyrics")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { if let s = UIPasteboard.general.string { text = s } } label: { Label("Paste", systemImage: "doc.on.clipboard") }
-                }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { onDone(text) } }
-            }
+            onSave(LyricsSave(text: song.lyrics, times: stamps, ai: song.lyricsByAI == true, source: .synced))
         }
     }
 }

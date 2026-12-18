@@ -55,6 +55,10 @@ final class GameScorerTests: XCTestCase {
         XCTAssertGreaterThan(r.score, 75)
         XCTAssertGreaterThan(r.hits, r.expected * 8 / 10)
         XCTAssertEqual(Double(r.offsetMs ?? 0), 20, accuracy: 15)
+        print("game good take detail: streak \(r.longestStreak), perfect \(r.perfect), good \(r.good), ok \(r.ok), early \(r.early), on \(r.onTime), late \(r.late), parts \(r.parts.map { "\($0.name) \(Int($0.overall * 100))" })")
+        XCTAssertGreaterThan(r.longestStreak, r.expected / 2)
+        XCTAssertGreaterThanOrEqual(r.parts.count, 1)
+        XCTAssertEqual(r.parts.map(\.expected).reduce(0, +), r.expected)
     }
 
     func testOffBeatWrongNoteTakeScoresLow() throws {

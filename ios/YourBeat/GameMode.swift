@@ -16,6 +16,20 @@ struct GameError: LocalizedError {
     var errorDescription: String? { text }
 }
 
+/// How you did in one part of the song (a marker section, or an equal slice when there are no markers).
+struct PartScore: Identifiable, Hashable {
+    var id: Int
+    var name: String
+    var from: Int64          // song frames
+    var to: Int64
+    var timing: Double       // 0...1
+    var notes: Double?       // 0...1, nil for drums or when too little was heard
+    var hits: Int
+    var expected: Int
+    var streak: Int          // longest run of hits in a row inside this part
+    var overall: Double { notes.map { 0.6 * timing + 0.4 * $0 } ?? timing }
+}
+
 struct GameResult: Identifiable {
     let id = UUID()
     let stem: Stem
@@ -26,8 +40,21 @@ struct GameResult: Identifiable {
     let expected: Int
     let extras: Int
     let offsetMs: Int?       // average: positive means late
-    let sections: [Double]   // 0...1 per part of the take
+    let sections: [Double]   // 0...1 per eighth of the take
     let seconds: Double
+    // detail
+    var longestStreak = 0    // most notes hit in a row
+    var perfect = 0          // within 50 ms
+    var good = 0             // within 100 ms
+    var ok = 0               // within 150 ms
+    var early = 0            // hits more than 25 ms early
+    var onTime = 0
+    var late = 0             // hits more than 25 ms late
+    var parts: [PartScore] = []
+    // filled in after scoring: new records and a line about the take
+    var records: [GameRecord] = []
+    var quip = ""
+    var missed: Int { max(0, expected - hits) }
     var grade: String {
         switch score {
         case 90...: return "Outstanding"
@@ -94,10 +121,14 @@ final class GameController: ObservableObject {
     private var stem = Stem.guitar
     private var savedGains: [Float] = []
     private var songId = ""
+    private var markers: [Marker] = []
+    private var songTakes: [GameTake] = []
+    private var allTakes: [GameTake] = []
+    private var bestScore: Int?
     private var startedAt = 0.0
     private weak var player: PlayerEngine?
 
-    func start(stem: Stem, song: Song, player: PlayerEngine, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) async {
+    func start(stem: Stem, song: Song, allTakes: [GameTake], player: PlayerEngine, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) async {
         guard state == .idle else { return }
         problem = nil
         let ok = await AVAudioApplication.requestRecordPermission()
@@ -105,6 +136,10 @@ final class GameController: ObservableObject {
         self.stem = stem
         self.player = player
         songId = song.id
+        markers = song.markers
+        songTakes = song.takes ?? []
+        self.allTakes = allTakes
+        bestScore = song.bestScores?[stem.name]
         player.pause()
         PlayerEngine.gameListening = true
         PlayerEngine.activateSession()
@@ -148,14 +183,17 @@ final class GameController: ObservableObject {
         let timeline = player?.timeline.filter { $0.hostSec >= startedAt - 0.5 } ?? []
         let latency = AVAudioSession.sharedInstance().inputLatency + AVAudioSession.sharedInstance().outputLatency
             + Double(UserDefaults.standard.integer(forKey: "gameOffsetMs")) / 1000
-        let stem = self.stem, id = songId, semis = (player?.semitones ?? 0)
+        let stem = self.stem, id = songId, semis = (player?.semitones ?? 0), markers = self.markers
         Task.detached(priority: .userInitiated) {
             let r = GameScorer.score(stem: stem, songId: id, mic: rec.samples, micRate: rec.rate, micFirstHost: rec.firstHost,
-                                     endHost: endSec, timeline: timeline, latency: latency, semitones: semis)
+                                     endHost: endSec, timeline: timeline, latency: latency, semitones: semis, markers: markers)
             await MainActor.run {
                 self.state = .idle
                 switch r {
-                case .success(let res): self.result = res
+                case .success(var res):
+                    res.records = GameFeedback.records(for: res, songTakes: self.songTakes, allTakes: self.allTakes, bestScore: self.bestScore)
+                    res.quip = GameFeedback.quip(for: res)
+                    self.result = res
                 case .failure(let e): self.problem = e.localizedDescription
                 }
             }
@@ -179,7 +217,8 @@ enum GameScorer {
     struct Piece { let from: Int64; let to: Int64; let micStart: Double; let rate: Double }
 
     static func score(stem: Stem, songId: String, mic: [Float], micRate: Double, micFirstHost: Double?, endHost: Double,
-                      timeline: [PlayerEngine.PlaySegment], latency: Double, semitones: Int) -> Result<GameResult, Error> {
+                      timeline: [PlayerEngine.PlaySegment], latency: Double, semitones: Int,
+                      markers: [Marker] = []) -> Result<GameResult, Error> {
         guard let first = micFirstHost, mic.count > Int(micRate * 2) else {
             return .failure(GameError.msg("The take was too short to score. Play for at least a few seconds."))
         }
@@ -220,17 +259,19 @@ enum GameScorer {
             let backOn = onsets(fB, minRel: 0.08)
             let micOn = onsets(fM, minRel: 0.12)
 
-            // map song onsets into mic time through each piece
-            func toMic(_ songOnsets: [Double]) -> [Double] {
-                var out: [Double] = []
+            // map song onsets into mic time through each piece (keeping the song frame of each)
+            func toMic(_ songOnsets: [Double]) -> [(mic: Double, frame: Int64)] {
+                var out: [(mic: Double, frame: Int64)] = []
                 for p in pieces {
                     let a = Double(p.from - lo) / kSampleRate, b = Double(p.to - lo) / kSampleRate
-                    for t in songOnsets where t >= a && t < b { out.append(p.micStart + (t - a) / p.rate) }
+                    for t in songOnsets where t >= a && t < b { out.append((p.micStart + (t - a) / p.rate, lo + Int64(t * kSampleRate))) }
                 }
-                return out.sorted()
+                return out.sorted { $0.mic < $1.mic }
             }
-            let expected = toMic(refOn)
-            let backing = toMic(backOn)
+            let expectedPairs = toMic(refOn)
+            let expected = expectedPairs.map { $0.mic }
+            let expectedFrames = expectedPairs.map { $0.frame }
+            let backing = toMic(backOn).map { $0.mic }
             guard !expected.isEmpty else {
                 return .failure(GameError.msg("The \(stem.name.lowercased()) part is silent in this stretch of the song. Pick another instrument or another part of the song."))
             }
@@ -266,6 +307,7 @@ enum GameScorer {
 
             // 4. notes: compare pitch classes where the stem is playing (not for drums)
             var notes: Double? = nil
+            var simsAt: [(frame: Int64, sim: Double)] = []
             if stem != .drums {
                 var sims: [Double] = []
                 let rmsMax = fT.rms.max() ?? 0
@@ -276,7 +318,9 @@ enum GameScorer {
                     let k = Int(songSec / fT.hopSec)
                     guard k >= 0, k < fT.chroma.count, fT.rms[k] > rmsMax * 0.1 else { continue }
                     let ref = rotate(fT.chroma[k], by: semitones)
-                    sims.append(Double(cosine(ref, fM.chroma[f])))
+                    let sim = Double(cosine(ref, fM.chroma[f]))
+                    sims.append(sim)
+                    simsAt.append((lo + Int64(songSec * kSampleRate), sim))
                 }
                 if sims.count >= 10 {
                     let mean = sims.reduce(0, +) / Double(sims.count)
@@ -293,13 +337,79 @@ enum GameScorer {
             }
             let sections = (0..<8).map { secN[$0] > 0 ? secSum[$0] / secN[$0] : -1 }
 
+            // 6. detail: streaks, hit quality, early or late, and a score for each part of the song
+            var longest = 0, run = 0
+            for q in quality { if q > 0 { run += 1; longest = max(longest, run) } else { run = 0 } }
+            let perfect = quality.filter { $0 == 1 }.count
+            let good = quality.filter { $0 == 0.7 }.count
+            let ok = quality.filter { $0 == 0.4 }.count
+            let early = offsets.filter { $0 < -0.025 }.count
+            let late = offsets.filter { $0 > 0.025 }.count
+            let bounds = partBounds(lo: expectedFrames.min() ?? lo, hi: (expectedFrames.max() ?? hi) + 1, markers: markers)
+            var parts: [PartScore] = bounds.enumerated().map { k, b in
+                PartScore(id: k, name: b.name, from: b.from, to: b.to, timing: 0, notes: nil, hits: 0, expected: 0, streak: 0)
+            }
+            func partIndex(_ f: Int64) -> Int? { parts.lastIndex { f >= $0.from }.flatMap { f < parts[$0].to ? $0 : nil } }
+            var partQ = [Double](repeating: 0, count: parts.count)
+            var partRun = [Int](repeating: 0, count: parts.count)
+            for (i, f) in expectedFrames.enumerated() {
+                guard let k = partIndex(f) else { continue }
+                parts[k].expected += 1
+                partQ[k] += quality[i]
+                if quality[i] > 0 { parts[k].hits += 1; partRun[k] += 1; parts[k].streak = max(parts[k].streak, partRun[k]) } else { partRun[k] = 0 }
+            }
+            var partSim = [Double](repeating: 0, count: parts.count), partSimN = [Int](repeating: 0, count: parts.count)
+            for x in simsAt { if let k = partIndex(x.frame) { partSim[k] += x.sim; partSimN[k] += 1 } }
+            for k in parts.indices {
+                parts[k].timing = parts[k].expected > 0 ? partQ[k] / Double(parts[k].expected) : 0
+                if notes != nil, partSimN[k] >= 4 { parts[k].notes = min(1, max(0, (partSim[k] / Double(partSimN[k]) - 0.35) / 0.5)) }
+            }
+            parts = parts.filter { $0.expected > 0 }
+
             let total = notes.map { 0.6 * timing + 0.4 * $0 } ?? timing
             let avgOff = offsets.isEmpty ? nil : Int((offsets.reduce(0, +) / Double(offsets.count) * 1000).rounded())
-            return .success(GameResult(stem: stem, score: Int((total * 100).rounded()), timing: Int((timing * 100).rounded()),
-                                       notes: notes.map { Int(($0 * 100).rounded()) }, hits: hits, expected: expected.count,
-                                       extras: extras, offsetMs: avgOff, sections: sections, seconds: Double(mic.count) / micRate))
+            var res = GameResult(stem: stem, score: Int((total * 100).rounded()), timing: Int((timing * 100).rounded()),
+                                 notes: notes.map { Int(($0 * 100).rounded()) }, hits: hits, expected: expected.count,
+                                 extras: extras, offsetMs: avgOff, sections: sections, seconds: Double(mic.count) / micRate)
+            res.longestStreak = longest
+            res.perfect = perfect; res.good = good; res.ok = ok
+            res.early = early; res.late = late; res.onTime = offsets.count - early - late
+            res.parts = parts
+            return .success(res)
         } catch {
             return .failure(error)
+        }
+    }
+
+    /// Parts of the song to score separately: your markers if the take covers two or more of them,
+    /// otherwise equal slices of about 15 seconds (2 to 8 of them).
+    static func partBounds(lo: Int64, hi: Int64, markers: [Marker]) -> [(name: String, from: Int64, to: Int64)] {
+        let ms = markers.sorted { $0.frame < $1.frame }
+        let inside = ms.filter { $0.frame > lo && $0.frame < hi }
+        if !inside.isEmpty || ms.contains(where: { $0.frame <= lo }) {
+            var out: [(name: String, from: Int64, to: Int64)] = []
+            let before = ms.last { $0.frame <= lo }
+            if inside.first.map({ $0.frame - lo > Int64(kSampleRate) }) ?? true {
+                out.append((before?.label ?? "Intro", lo, inside.first?.frame ?? hi))
+            }
+            for (k, m) in inside.enumerated() { out.append((m.label, m.frame, k + 1 < inside.count ? inside[k + 1].frame : hi)) }
+            if out.count >= 2 {
+                // the same section name twice (Chorus, Chorus) gets a number
+                var seen: [String: Int] = [:]
+                let total = Dictionary(grouping: out, by: { $0.name }).mapValues(\.count)
+                return out.map { p in
+                    guard (total[p.name] ?? 0) > 1 else { return p }
+                    seen[p.name, default: 0] += 1
+                    return ("\(p.name) \(seen[p.name]!)", p.from, p.to)
+                }
+            }
+        }
+        let secs = Double(hi - lo) / kSampleRate
+        let n = min(8, max(2, Int((secs / 15).rounded())))
+        let step = (hi - lo) / Int64(n)
+        return (0..<n).map { k in
+            let a = lo + Int64(k) * step, b = k == n - 1 ? hi : lo + Int64(k + 1) * step
+            return ("\(formatTime(Double(a) / kSampleRate))–\(formatTime(Double(b) / kSampleRate))", a, b)
         }
     }
 
@@ -415,10 +525,13 @@ enum GameScorer {
 struct GameCard: View {
     let song: Song
     @ObservedObject var player: PlayerEngine
+    @EnvironmentObject var library: Library
     @StateObject private var game = GameController()
     @AppStorage("gameStem") private var stemRaw = Stem.guitar.rawValue
     @AppStorage("gameOffsetMs") private var offsetMs = 0
     var onResult: (GameResult) -> Void
+    /// Loop a part of the song to practise it: (from, to) in song frames.
+    var onPractice: (Int64, Int64) -> Void = { _, _ in }
 
     private var stem: Stem { Stem(rawValue: stemRaw) ?? .guitar }
 
@@ -433,14 +546,16 @@ struct GameCard: View {
             .disabled(game.state != .idle)
             if let best = song.bestScores?[stem.name] {
                 let streak = Scores.streak(song.takes ?? [], stem: stem.name)
-                Text("Your best on \(stem.name.lowercased()): \(best)" + (streak > 1 ? " · \(streak)-day streak 🔥" : ""))
+                let combo = (song.takes ?? []).filter { $0.stem == stem.name }.compactMap(\.streak).max() ?? 0
+                Text("Your best on \(stem.name.lowercased()): \(best)" + (combo > 0 ? " · \(combo) in a row" : "") + (streak > 1 ? " · \(streak)-day streak 🔥" : ""))
                     .font(.subheadline.bold())
             }
             switch game.state {
             case .idle:
                 Button {
                     let c = song.state.countIn > 0 ? (beats: song.state.countIn, bpm: song.bpm ?? 100, beatsPerBar: song.beatsPerBar) : nil
-                    Task { await game.start(stem: stem, song: song, player: player, countIn: c) }
+                    let all = library.songs.flatMap { $0.takes ?? [] }
+                    Task { await game.start(stem: stem, song: song, allTakes: all, player: player, countIn: c) }
                 } label: {
                     Label("Start a take", systemImage: "gamecontroller.fill").frame(maxWidth: .infinity)
                 }
@@ -467,75 +582,222 @@ struct GameCard: View {
             if let p = game.problem { Text(p).font(.footnote).foregroundStyle(.red) }
         }
         .sheet(item: $game.result) { r in
-            GameResultView(result: r, best: song.bestScores?[r.stem.name], offsetMs: $offsetMs)
-                .onDisappear { onResult(r) }
+            GameResultView(result: r, offsetMs: $offsetMs) { a, b in
+                onPractice(a, b)
+            }
+            .onDisappear { onResult(r) }
         }
         .onDisappear { if game.state == .listening { game.finish() } }
+        .onAppear { if let r = DemoSeed.result, game.result == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { game.result = r } } }
     }
 }
 
 struct GameResultView: View {
     let result: GameResult
-    let best: Int?
     @Binding var offsetMs: Int
+    var onPractice: (Int64, Int64) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var confetti = false
+
+    private var celebrating: Bool { result.records.contains { $0.celebrates } }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    Text("\(result.score)").font(.system(size: 72, weight: .heavy, design: .rounded)).foregroundStyle(Color.accentOrange)
-                    Text(result.grade).font(.title2.bold())
-                    if let best, result.score > best { Label("New best on \(result.stem.name.lowercased())!", systemImage: "trophy.fill").foregroundStyle(.yellow) }
-                    HStack(spacing: 12) {
+                VStack(spacing: 16) {
+                    VStack(spacing: 4) {
+                        Text("\(result.score)").font(.system(size: 76, weight: .heavy, design: .rounded)).foregroundStyle(Color.accentOrange)
+                            .scaleEffect(confetti ? 1 : 0.6).animation(.spring(response: 0.45, dampingFraction: 0.55), value: confetti)
+                        Text(result.grade).font(.title2.bold())
+                        if !result.quip.isEmpty {
+                            Text(result.quip).font(.callout.italic()).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                                .padding(.top, 4)
+                        }
+                    }
+                    if !result.records.isEmpty { records }
+                    HStack(spacing: 10) {
                         stat("Timing", "\(result.timing)")
                         if let n = result.notes { stat("Notes", "\(n)") }
                         stat("Hits", "\(result.hits)/\(result.expected)")
+                        stat("In a row", "\(result.longestStreak)", icon: "flame.fill")
                     }
-                    if let off = result.offsetMs {
-                        Text(abs(off) < 15 ? "Your timing is right in the pocket." :
-                                off > 0 ? "On average you're \(off) ms behind the beat." : "On average you're \(-off) ms ahead of the beat.")
-                            .font(.subheadline)
-                    }
-                    if result.extras > 0 {
-                        Text("\(result.extras) extra notes that weren't in the part.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("HOW EACH PART OF THE TAKE WENT").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        HStack(alignment: .bottom, spacing: 6) {
-                            ForEach(Array(result.sections.enumerated()), id: \.offset) { _, v in
-                                VStack {
-                                    Spacer(minLength: 0)
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .fill(v < 0 ? Color.gray.opacity(0.2) : v > 0.75 ? Color.green : v > 0.5 ? Color.yellow : Color.red)
-                                        .frame(height: max(4, 80 * CGFloat(max(v, 0.05))))
-                                }
-                            }
-                        }.frame(height: 84)
-                        HStack { Text("Start"); Spacer(); Text("End") }.font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .padding(14).background(RoundedRectangle(cornerRadius: 14).fill(Color.panel))
+                    accuracy
+                    feel
+                    if !result.parts.isEmpty { partsPanel }
                     VStack(alignment: .leading, spacing: 6) {
                         Stepper("Timing correction: \(offsetMs) ms", value: $offsetMs, in: -300...300, step: 10)
                         Text("If you always land late or early by the same amount, for example with Bluetooth headphones, adjust this so it reads close to 0 ms next time.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    .padding(14).background(RoundedRectangle(cornerRadius: 14).fill(Color.panel))
+                    .panel()
                 }
                 .padding()
             }
+            .overlay { if confetti && celebrating { ConfettiView() } }
             .navigationTitle("\(result.stem.name) score")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear { confetti = true }
         }
     }
 
-    private func stat(_ label: String, _ value: String) -> some View {
-        VStack {
-            Text(value).font(.title3.bold().monospacedDigit())
+    private var records: some View {
+        VStack(spacing: 8) {
+            ForEach(result.records) { r in
+                HStack(spacing: 12) {
+                    Image(systemName: r.icon).font(.title2).foregroundStyle(r.celebrates ? Color.yellow : Color.secondary).frame(width: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(r.title).font(.headline)
+                        Text(r.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 14).fill(r.celebrates ? Color.yellow.opacity(0.14) : Color.panel))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(r.celebrates ? Color.yellow.opacity(0.5) : Color.panelEdge, lineWidth: 1))
+            }
+        }
+    }
+
+    /// Perfect, good, OK and missed notes as one stacked bar.
+    private var accuracy: some View {
+        let rows: [(String, Int, Color)] = [("Perfect", result.perfect, .green), ("Good", result.good, Color(hex: 0x1dd1a1).opacity(0.7)),
+                                            ("OK", result.ok, .yellow), ("Missed", result.missed, .red.opacity(0.8))]
+        let total = max(1, rows.map { $0.1 }.reduce(0, +))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("HOW ACCURATE EACH NOTE WAS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            GeometryReader { g in
+                HStack(spacing: 2) {
+                    ForEach(Array(rows.filter { $0.1 > 0 }.enumerated()), id: \.offset) { _, r in
+                        Rectangle().fill(r.2).frame(width: max(3, (g.size.width - 6) * CGFloat(r.1) / CGFloat(total)))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .frame(height: 16)
+            HStack {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                    VStack(spacing: 1) {
+                        Text("\(r.1)").font(.headline.monospacedDigit()).foregroundStyle(r.2)
+                        Text(r.0).font(.caption2).foregroundStyle(.secondary)
+                        Text("\(r.1 * 100 / total)%").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            Text("Perfect is within 50 ms of the recording, Good within 100 ms, OK within 150 ms.")
+                .font(.caption2).foregroundStyle(.secondary)
+            if result.extras > 0 {
+                Text("Plus \(result.extras) extra note\(result.extras == 1 ? "" : "s") that weren't in the part.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .panel()
+    }
+
+    /// Early, on time and late, with the average offset.
+    private var feel: some View {
+        let total = max(1, result.early + result.onTime + result.late)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("YOUR TIMING FEEL").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                feelBox("Early", result.early, total, Color(hex: 0x54a0ff))
+                feelBox("On the beat", result.onTime, total, .green)
+                feelBox("Late", result.late, total, Color(hex: 0xff9f43))
+            }
+            if let off = result.offsetMs {
+                Text(abs(off) < 15 ? "Your timing is right in the pocket." :
+                        off > 0 ? "On average you're \(off) ms behind the beat." : "On average you're \(-off) ms ahead of the beat.")
+                    .font(.subheadline)
+            }
+        }
+        .panel()
+    }
+
+    private func feelBox(_ label: String, _ n: Int, _ total: Int, _ c: Color) -> some View {
+        VStack(spacing: 4) {
+            Text("\(n * 100 / total)%").font(.title3.bold().monospacedDigit()).foregroundStyle(c)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(c.opacity(0.12)))
+    }
+
+    /// A meter for each part of the song, weakest part called out, with a button to loop it.
+    private var partsPanel: some View {
+        let weakest = result.parts.count > 1 ? result.parts.min { $0.overall < $1.overall } : nil
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("HOW EACH PART OF THE SONG WENT").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(result.parts) { p in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(p.name).font(.subheadline.bold()).lineLimit(1)
+                        if p.id == weakest?.id, p.overall < 0.85 {
+                            Text("WORK ON THIS").font(.caption2.bold()).foregroundStyle(.black)
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(Color.accentOrange))
+                        }
+                        Spacer()
+                        Text("\(Int((p.overall * 100).rounded()))%").font(.headline.monospacedDigit()).foregroundStyle(meterColor(p.overall))
+                    }
+                    meter(p.timing, label: "Timing")
+                    if let n = p.notes { meter(n, label: "Notes") }
+                    HStack {
+                        Text("\(p.hits)/\(p.expected) hits · \(p.streak) in a row · \(formatTime(Double(p.from) / kSampleRate))–\(formatTime(Double(p.to) / kSampleRate))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            onPractice(p.from, p.to)
+                            dismiss()
+                        } label: { Label("Loop it", systemImage: "repeat") }
+                        .font(.caption.bold()).buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                if p.id != result.parts.last?.id { Divider() }
+            }
+            Text(result.parts.count > 1 && result.parts.first.map({ !$0.name.contains("–") }) == true
+                 ? "Parts come from your markers."
+                 : "Add markers (Verse, Chorus…) under Loop and markers to score each section by name.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .panel()
+    }
+
+    private func meter(_ v: Double, label: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.caption2).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.well)
+                    Capsule().fill(meterColor(v)).frame(width: max(4, g.size.width * CGFloat(v)))
+                    // tick marks at 25, 50 and 75 %
+                    ForEach([0.25, 0.5, 0.75], id: \.self) { t in
+                        Rectangle().fill(Color.black.opacity(0.25)).frame(width: 1).offset(x: g.size.width * t)
+                    }
+                }
+            }
+            .frame(height: 9)
+            Text("\(Int((v * 100).rounded()))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
+        }
+    }
+
+    private func meterColor(_ v: Double) -> Color { v >= 0.8 ? .green : v >= 0.6 ? Color(hex: 0x1dd1a1) : v >= 0.4 ? .yellow : .red }
+
+    private func stat(_ label: String, _ value: String, icon: String? = nil) -> some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 3) {
+                if let icon { Image(systemName: icon).font(.caption).foregroundStyle(Color.accentOrange) }
+                Text(value).font(.title3.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+            }
             Text(label).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.panel))
+    }
+}
+
+extension View {
+    /// The rounded panel used on result screens.
+    func panel() -> some View {
+        padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.panel))
     }
 }

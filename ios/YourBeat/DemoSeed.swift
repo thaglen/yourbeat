@@ -6,6 +6,26 @@ enum DemoSeed {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("-YBDemo") }
     static var openFirst: Bool { ProcessInfo.processInfo.arguments.contains("-YBOpenFirst") }
 
+    static var karaoke: Bool { ProcessInfo.processInfo.arguments.contains("-YBKaraoke") }
+    static var beat: Bool { ProcessInfo.processInfo.arguments.contains("-YBBeat") }
+
+    /// -YBResult shows a made-up game result with records, for screenshots.
+    static var result: GameResult? {
+        guard ProcessInfo.processInfo.arguments.contains("-YBResult") else { return nil }
+        let s = Int64(kSampleRate)
+        var r = GameResult(stem: .guitar, score: 82, timing: 79, notes: 86, hits: 41, expected: 46, extras: 3, offsetMs: -18,
+                           sections: [], seconds: 60)
+        r.longestStreak = 23; r.perfect = 27; r.good = 9; r.ok = 5; r.early = 17; r.onTime = 19; r.late = 5
+        r.parts = [PartScore(id: 0, name: "Intro", from: 0, to: 8 * s, timing: 0.92, notes: 0.9, hits: 8, expected: 8, streak: 8),
+                   PartScore(id: 1, name: "Verse", from: 8 * s, to: 24 * s, timing: 0.81, notes: 0.88, hits: 15, expected: 16, streak: 12),
+                   PartScore(id: 2, name: "Chorus", from: 24 * s, to: 40 * s, timing: 0.62, notes: 0.71, hits: 12, expected: 15, streak: 6),
+                   PartScore(id: 3, name: "Outro", from: 40 * s, to: 52 * s, timing: 0.86, notes: nil, hits: 6, expected: 7, streak: 5)]
+        r.records = [GameRecord(kind: .bestScore, title: "New high score!", detail: "82, up from 74. +8"),
+                     GameRecord(kind: .bestStreak, title: "Longest streak yet!", detail: "23 notes in a row (was 15)")]
+        r.quip = GameFeedback.celebrate[0]
+        return r
+    }
+
     @MainActor static func seed(_ library: Library) {
         guard enabled, library.songs.isEmpty else { return }
         let now = Date()
@@ -25,6 +45,7 @@ enum DemoSeed {
                 s.lyrics = "Driving down the open road\nSun is (?)rising over town\n[?]\nSinging every word we know"
                 s.lyricsByAI = true
                 s.lyricTimes = [0, 3, 6, 9].map { Int64($0 * kSampleRate) }
+                s.markers = [Marker(frame: Int64(8 * kSampleRate), label: "Verse"), Marker(frame: Int64(16 * kSampleRate), label: "Chorus")]
             }
             library.save(s)
         }
