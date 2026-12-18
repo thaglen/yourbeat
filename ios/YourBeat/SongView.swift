@@ -24,6 +24,9 @@ struct SongView: View {
     @State private var detecting = false
     @State private var autoLyrics = false
     @State private var findingChords = false
+    @State private var stage: StageMode?
+
+    enum StageMode: String, Identifiable { case karaoke, beat; var id: String { rawValue } }
 
     var body: some View {
         Group {
@@ -31,6 +34,7 @@ struct SongView: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         transport(song)
+                        stageButtons(song)
                         if !song.separated || splitting { splitCard(song) }
                         if song.separated && !splitting { mixer(song) }
                         if song.separated && !splitting {
@@ -39,17 +43,19 @@ struct SongView: View {
                                     var b = s.bestScores ?? [:]
                                     if r.score > (b[r.stem.name] ?? -1) { b[r.stem.name] = r.score }
                                     s.bestScores = b
-                                    s.takes = (s.takes ?? []) + [GameTake(date: Date(), stem: r.stem.name, score: r.score, timing: r.timing, notes: r.notes)]
+                                    s.takes = (s.takes ?? []) + [GameTake(date: Date(), stem: r.stem.name, score: r.score, timing: r.timing, notes: r.notes, streak: r.longestStreak)]
                                 }
+                            } onPractice: { a, b in
+                                update { $0.state.loopA = a; $0.state.loopB = b; $0.state.loopOn = true }
+                                syncLoop()
+                                player.seek(to: a)
                             }
                         }
                         if song.separated && !splitting {
                             ChordsCard(song: song, finding: findingChords, onFind: findChords) { player.seek(to: $0) }
                         }
                         if !splitting {
-                            LyricsCard(song: song, player: player, autoWrite: $autoLyrics) { text, times, ai in
-                                update { $0.lyrics = text; $0.lyricTimes = times; $0.lyricsByAI = ai }
-                            }
+                            LyricsCard(song: song, player: player, autoWrite: $autoLyrics, onSave: saveLyrics) { stage = .karaoke }
                         }
                         speedKey(song)
                         loopMarkers(song)
@@ -84,6 +90,16 @@ struct SongView: View {
             Button("Save") { if !newName.trimmingCharacters(in: .whitespaces).isEmpty { update { $0.name = newName } } }
             Button("Cancel", role: .cancel) {}
         }
+        .fullScreenCover(item: $stage) { mode in
+            if let song {
+                switch mode {
+                case .karaoke:
+                    KaraokeView(song: song, player: player, onSave: saveLyrics, setVocals: setVocals)
+                case .beat:
+                    BeatModeView(song: song, player: player, toggleClick: toggleClick)
+                }
+            }
+        }
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { shareURL = $0?.url })) { item in
             ShareSheet(items: [item.url])
         }
@@ -98,6 +114,10 @@ struct SongView: View {
         song = s
         loadTracks(s, at: 0)
         if s.bpm == nil { detectTempo() }  // songs imported before automatic tempo detection
+        if DemoSeed.enabled && (DemoSeed.karaoke || DemoSeed.beat) {
+            player.seek(to: Int64((DemoSeed.karaoke ? 4.4 : 8.3) * kSampleRate))
+            stage = DemoSeed.karaoke ? .karaoke : .beat
+        }
     }
 
     private func loadTracks(_ s: Song, at frame: Int64) {
@@ -193,6 +213,57 @@ struct SongView: View {
             }
         }
         .padding(.top, 6)
+    }
+
+    /// Full-screen views: karaoke lyrics and the visual beat.
+    private func stageButtons(_ s: Song) -> some View {
+        HStack(spacing: 10) {
+            stageButton("Karaoke", icon: "music.mic", color: 0xff6b9a) { stage = .karaoke }
+            stageButton("Beat mode", icon: "metronome.fill", color: 0xfeca57) { stage = .beat }
+        }
+    }
+
+    private func stageButton(_ title: String, icon: String, color: UInt32, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text(title).font(.subheadline.bold())
+                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2)
+            }
+            .frame(maxWidth: .infinity).frame(height: 40)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: color).opacity(0.16)))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(hex: color).opacity(0.45), lineWidth: 1))
+            .foregroundStyle(Color(hex: color))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func saveLyrics(_ l: LyricsSave) {
+        update { s in
+            s.lyrics = l.text
+            s.lyricTimes = l.times
+            s.lyricsByAI = l.ai
+            switch l.source {
+            case .written: s.lyricsWritten = l.text; s.lyricsWrittenTimes = l.times; s.lyricsEdited = false
+            case .pasted: s.lyricsEdited = false
+            case .edited, .restored: s.lyricsEdited = true
+            case .synced: break
+            }
+        }
+    }
+
+    /// Karaoke vocals: 0 mutes them, otherwise sets their level.
+    private func setVocals(_ level: Float) {
+        let v = Stem.vocals.rawValue
+        setMix { st in
+            if level == 0 { st.mute[v] = true } else { st.mute[v] = false; st.vol[v] = level }
+        }
+    }
+
+    private func toggleClick() {
+        guard song?.bpm != nil else { return }
+        update { $0.state.metroOn.toggle() }
+        if let st = song?.state { player.setClickVolume(st.metroOn ? st.metroVol : 0) }
     }
 
     private func roundButton(_ icon: String, action: @escaping () -> Void) -> some View {

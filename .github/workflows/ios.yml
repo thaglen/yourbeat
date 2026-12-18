@@ -133,6 +133,11 @@ jobs:
           xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst; sleep 45
           xcrun simctl io "$UDID" screenshot shots/2-song.png
           xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
+          for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result; do
+            xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst -YB${v%%:*}; sleep 30
+            xcrun simctl io "$UDID" screenshot "shots/${v##*:}.png"
+            xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
+          done
           xcrun simctl ui "$UDID" appearance light
           xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 20
           xcrun simctl io "$UDID" screenshot shots/3-library-light.png

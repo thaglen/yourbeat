@@ -42,6 +42,7 @@ struct GameTake: Codable, Hashable {
     var score: Int
     var timing: Int
     var notes: Int?
+    var streak: Int? = nil     // most notes hit in a row (builds from 0.7)
 }
 
 struct SavedMix: Codable, Identifiable, Hashable {
@@ -117,6 +118,9 @@ struct Song: Codable, Identifiable, Hashable {
     var takes: [GameTake]? = nil           // game mode history
     var lyricTimes: [Int64]? = nil         // start frame of each lyric line, once synced
     var bpmSource: String? = nil           // "mix" (detected at import), "drums" (after splitting) or "you" (typed or tapped)
+    var lyricsEdited: Bool? = nil          // you've edited the lyrics since they were written or pasted
+    var lyricsWritten: String? = nil       // the version written from the vocals, kept so edits can be undone
+    var lyricsWrittenTimes: [Int64]? = nil
 
     var duration: Double { Double(length) / kSampleRate }
     var isFavorite: Bool { favorite ?? false }
