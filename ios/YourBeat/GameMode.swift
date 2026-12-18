@@ -269,9 +269,9 @@ enum GameScorer {
                 return out.sorted { $0.mic < $1.mic }
             }
             let expectedPairs = toMic(refOn)
-            let expected = expectedPairs.map(\.mic)
-            let expectedFrames = expectedPairs.map(\.frame)
-            let backing = toMic(backOn).map(\.mic)
+            let expected = expectedPairs.map { $0.mic }
+            let expectedFrames = expectedPairs.map { $0.frame }
+            let backing = toMic(backOn).map { $0.mic }
             guard !expected.isEmpty else {
                 return .failure(GameError.msg("The \(stem.name.lowercased()) part is silent in this stretch of the song. Pick another instrument or another part of the song."))
             }
@@ -396,7 +396,7 @@ enum GameScorer {
             if out.count >= 2 {
                 // the same section name twice (Chorus, Chorus) gets a number
                 var seen: [String: Int] = [:]
-                let total = Dictionary(grouping: out, by: \.name).mapValues(\.count)
+                let total = Dictionary(grouping: out, by: { $0.name }).mapValues(\.count)
                 return out.map { p in
                     guard (total[p.name] ?? 0) > 1 else { return p }
                     seen[p.name, default: 0] += 1
@@ -663,7 +663,7 @@ struct GameResultView: View {
     private var accuracy: some View {
         let rows: [(String, Int, Color)] = [("Perfect", result.perfect, .green), ("Good", result.good, Color(hex: 0x1dd1a1).opacity(0.7)),
                                             ("OK", result.ok, .yellow), ("Missed", result.missed, .red.opacity(0.8))]
-        let total = max(1, rows.map(\.1).reduce(0, +))
+        let total = max(1, rows.map { $0.1 }.reduce(0, +))
         return VStack(alignment: .leading, spacing: 8) {
             Text("HOW ACCURATE EACH NOTE WAS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             GeometryReader { g in

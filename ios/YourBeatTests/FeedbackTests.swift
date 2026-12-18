@@ -49,7 +49,7 @@ final class FeedbackTests: XCTestCase {
         let s = Int64(kSampleRate)
         let named = GameScorer.partBounds(lo: 0, hi: 60 * s, markers: [Marker(frame: 10 * s, label: "Verse"), Marker(frame: 30 * s, label: "Chorus"),
                                                                        Marker(frame: 45 * s, label: "Chorus")])
-        XCTAssertEqual(named.map(\.name), ["Intro", "Verse", "Chorus 1", "Chorus 2"])
+        XCTAssertEqual(named.map { $0.name }, ["Intro", "Verse", "Chorus 1", "Chorus 2"])
         XCTAssertEqual(named.last?.to, 60 * s)
         let sliced = GameScorer.partBounds(lo: 0, hi: 60 * s, markers: [])
         XCTAssertEqual(sliced.count, 4)
