@@ -196,27 +196,58 @@ def log_mel(audio):
     return ((m + 4.0) / 4.0).astype(np.float32)[None]
 
 
-def transcribe(audio):
+def pick(lg, step, hist, last_step):
+    """Mirror of the Swift timestamp rules (Whisper.Engine.pick)."""
+    V = len(lg)
+    lg[conf["suppress"] + [conf["no_timestamps"], conf["sot"], conf["en"], conf["transcribe"]]] = -np.inf
+    if step == 0:
+        lg[conf["begin_suppress"]] = -np.inf
+        lg[:TB] = -np.inf
+        lg[TB + 51:] = -np.inf
+    else:
+        last = hist[-1] >= TB
+        penult = len(hist) < 2 or hist[-2] >= TB
+        if last:
+            if penult: lg[TB:] = -np.inf
+            else: lg[:conf["eot"]] = -np.inf
+        ts = [t for t in hist if t >= TB]
+        if ts:
+            frm = ts[-1] if (last and not penult) else ts[-1] + 1
+            lg[TB:frm] = -np.inf
+        lg[TB + last_step + 1:] = -np.inf
+    m = lg.max(); lse = m + np.log(np.exp(lg - m).sum())
+    lp = lg - lse
+    ts_sum = np.exp(lp[TB:]).sum()
+    text = lp[:TB]
+    if ts_sum > 0 and np.log(ts_sum) > text.max():
+        return TB + int(np.argmax(lp[TB:]))
+    return int(np.argmax(text))
+
+
+def transcribe(audio, timestamps=True):
     ck, cv = es.run(None, {"input_features": log_mel(audio)})
     sk = np.zeros((L, H, CACHE, HD), np.float32); sv = np.zeros_like(sk)
-    toks = [conf["sot"], conf["en"], conf["transcribe"]]
+    toks = [conf["sot"], conf["en"], conf["transcribe"]] + ([] if timestamps else [conf["no_timestamps"]])
     off, out, inp = 0, [], toks
+    last_step = min(int(np.ceil(len(audio) / 16000 / 0.02)), 1500)
     for step in range(200):
         lg, nk, nv = ds_.run(None, {"tokens": np.array([inp], np.int64), "self_k": sk, "self_v": sv,
                                     "offset": np.array([off], np.int64), "cross_k": ck, "cross_v": cv})
         n = len(inp)
         sk[:, :, off:off + n] = nk; sv[:, :, off:off + n] = nv; off += n
-        lg = lg[0]
-        lg[conf["suppress"]] = -np.inf
-        lg[conf["no_timestamps"]] = -np.inf
-        lg[TB:] = -np.inf  # this check decodes text only
-        if step == 0:
-            lg[conf["begin_suppress"]] = -np.inf
-        t = int(np.argmax(lg))
+        lg = lg[0].astype(np.float64)
+        if timestamps:
+            t = pick(lg, step, out, last_step)
+        else:
+            lg[conf["suppress"]] = -np.inf; lg[TB:] = -np.inf
+            if step == 0: lg[conf["begin_suppress"]] = -np.inf
+            t = int(np.argmax(lg))
         if t == conf["eot"]:
             break
         out.append(t); inp = [t]
-    return tok.decode(out, skip_special_tokens=True).strip()
+    stamps = [round((t - TB) * 0.02, 2) for t in out if t >= TB]
+    text = tok.decode([t for t in out if t < conf["eot"]], skip_special_tokens=True).strip()
+    return text, stamps
 
 
 def norm(s):
@@ -237,7 +268,9 @@ errs, errs_ref = [], []
 for k in range(6):
     s = ds[k]
     a = np.asarray(s["audio"]["array"], dtype=np.float32)
-    ours = transcribe(a)
+    ours, stamps = transcribe(a)
+    plain, _ = transcribe(a, timestamps=False)
+    print(f"        plain {plain}\n        stamps {stamps}")
     f = proc(a, sampling_rate=16000, return_tensors="pt").input_features
     with torch.no_grad():
         ref_ids = model.generate(f, language="en", task="transcribe")
