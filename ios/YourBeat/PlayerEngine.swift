@@ -72,11 +72,13 @@ final class PlayerEngine: ObservableObject {
     static var keepScreenOn: Bool { UserDefaults.standard.object(forKey: "keepScreenOn") as? Bool ?? true }
     /// Set while a split runs, so the screen stays on for that too.
     static var splitKeepsScreenOn = false { didSet { MainActor.assumeIsolated { PlayerEngine.updateIdleTimer(playing: shared?.isPlaying ?? false) } } }
+    /// Set while lyrics are written (and the lyrics model downloads): iOS pauses both when the screen locks.
+    static var lyricsKeepsScreenOn = false { didSet { MainActor.assumeIsolated { PlayerEngine.updateIdleTimer(playing: shared?.isPlaying ?? false) } } }
     private static weak var shared: PlayerEngine?
     static var isAnyPlaying: Bool { shared?.isPlaying ?? false }
 
     static func updateIdleTimer(playing: Bool) {
-        UIApplication.shared.isIdleTimerDisabled = splitKeepsScreenOn || (playing && keepScreenOn)
+        UIApplication.shared.isIdleTimerDisabled = splitKeepsScreenOn || lyricsKeepsScreenOn || (playing && keepScreenOn)
     }
 
     private func playingChanged() {

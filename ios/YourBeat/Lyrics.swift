@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// A change to a song's lyrics, saved by SongView.
 struct LyricsSave {
@@ -159,7 +160,14 @@ struct LyricsCard: View {
         writingText = ""
         problem = nil
         let id = song.id
+        // keep the screen on while it works, and ask iOS for a little more time if the phone is locked anyway
+        PlayerEngine.lyricsKeepsScreenOn = true
+        let bg = BackgroundTime(name: "Writing lyrics")
         Task {
+            defer {
+                PlayerEngine.lyricsKeepsScreenOn = false
+                bg.end()
+            }
             do {
                 let lines = try await LyricsWriter.write(songId: id) { stage in
                     Task { @MainActor in
@@ -211,5 +219,20 @@ struct LyricLineText: View {
             }
             return acc + sep + Text(w)
         }
+    }
+}
+
+/// Asks iOS for extra time to finish work if the app leaves the screen, and gives it back when done.
+@MainActor final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
