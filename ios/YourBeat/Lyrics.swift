@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// A change to a song's lyrics, saved by SongView.
 struct LyricsSave {
