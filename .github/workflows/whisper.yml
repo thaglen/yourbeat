@@ -1,0 +1,36 @@
+name: Export lyrics model (Whisper)
+on:
+  push:
+    paths: ['tools/export_whisper.py', '.github/workflows/whisper.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: whisper-export
+  cancel-in-progress: true
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true; df -h .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install exporter
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.4.1"
+          pip install "transformers==4.46.3" "onnx==1.17.0" "onnxruntime==1.20.1" "datasets==3.1.0" soundfile librosa numpy
+      - name: Export, quantize and check against the original model
+        run: python tools/export_whisper.py whisper
+      - name: Publish to the "whisper-v1" release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-430mw8'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd whisper && ls -la && sha256sum * | tee SHA256SUMS
+          gh release delete whisper-v1 --yes --cleanup-tag || true
+          gh release create whisper-v1 * --title "Lyrics model v1 (Whisper large-v3-turbo)" \
+            --notes "OpenAI Whisper large-v3-turbo (MIT licence) exported to ONNX with int8 weights by tools/export_whisper.py at ${GITHUB_SHA::7}. whisper_test.wav is from LibriSpeech (CC BY 4.0)." --prerelease
