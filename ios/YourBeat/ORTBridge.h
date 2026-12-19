@@ -21,4 +21,12 @@ int yb_session_run(YBSession *s, float *input, int64_t frames, float *output, ch
 
 void yb_session_release(YBSession *s);
 
+/// Runs a model with several named inputs and outputs. Shapes are given 6 values per tensor (the first `ranks[i]` used).
+/// Types: 1 float32, 7 int64 (ONNX element types). Outputs are written into the caller's buffers, which must match the shapes.
+/// Returns 0 on success.
+int yb_run(YBSession *s,
+           int nin, const char *const *in_names, void *const *in_data, const int64_t *in_shapes, const int *in_ranks, const int *in_types,
+           int nout, const char *const *out_names, void *const *out_data, const int64_t *out_shapes, const int *out_ranks,
+           char *err, int errlen);
+
 #endif

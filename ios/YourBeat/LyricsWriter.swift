@@ -12,14 +12,17 @@ enum LyricsWriter {
         var errorDescription: String? { text }
     }
 
-    private struct Word { var text: String; var start: Double; var end: Double; var confidence: Float = 1 }
+    private struct Word { var text: String; var start: Double; var end: Double; var confidence: Float = 1; var newLine = false }
+
+    /// What the writer is doing, for the progress line.
+    enum Stage: Sendable { case downloading(Double), listening(Int, Int) }
 
     /// Marks in the lyrics text: a word the recogniser wasn't sure of ends with this, and a sung stretch with no words is shown as `unclearGap`.
     static let unsureMark = "(?)"
     static let unclearGap = "[?]"
 
     /// Turns the vocal stem into lyric lines with start times (seconds).
-    static func write(songId: String) async throws -> [Line] {
+    static func write(songId: String, progress: @escaping @Sendable (Stage) -> Void = { _ in }) async throws -> [Line] {
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("vocals-\(songId).caf")
         defer { try? FileManager.default.removeItem(at: wav) }
         let ready: Bool
@@ -28,11 +31,30 @@ enum LyricsWriter {
         guard ready else { throw Failure(text: "This song has almost no vocals, so there are no lyrics to write.") }
         var words: [Word] = []
         do {
+            if Whisper.enabled {
+                if !Whisper.ready {
+                    do { try await Whisper.download { progress(.downloading($0)) } }
+                    catch { throw Failure(text: "Couldn't download the lyrics model (\(describe(error))). Check your connection and try again.") }
+                }
+                let audio = try readMono16k(wav)
+                let segs = try await Task.detached(priority: .userInitiated) {
+                    try Whisper.transcribe(audio) { k, n in progress(.listening(k, n)) }
+                }.value
+                for s in segs {
+                    let n = s.words.count
+                    let dur = max(0.2, s.end - s.start)
+                    for (i, w) in s.words.enumerated() {
+                        let a = s.start + dur * Double(i) / Double(n), b = s.start + dur * Double(i + 1) / Double(n)
+                        words.append(Word(text: w.text, start: a, end: b, confidence: w.prob, newLine: i == 0))
+                    }
+                }
+            } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) { words = try await modern(wav) } else { words = try await classic(wav) }
             #else
             words = try await classic(wav)
             #endif
+            }
         } catch let f as Failure {
             throw f
         } catch {
@@ -116,6 +138,14 @@ enum LyricsWriter {
             if res.frameLength > 0 { try out.write(from: res) }
         }
         return true
+    }
+
+    /// The prepared 16 kHz vocals as samples.
+    private static func readMono16k(_ url: URL) throws -> [Float] {
+        let f = try AVAudioFile(forReading: url)
+        guard let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)) else { return [] }
+        if f.length > 0 { try f.read(into: buf, frameCount: AVAudioFrameCount(f.length)) }
+        return Array(UnsafeBufferPointer(start: buf.floatChannelData![0], count: Int(buf.frameLength)))
     }
 
     // MARK: recognition
@@ -333,7 +363,7 @@ enum LyricsWriter {
             if let last = cur.last {
                 let pause = w.start - last.end
                 let endsSentence = last.text.last.map { ".!?".contains($0) } ?? false
-                if pause > 0.6 || (endsSentence && cur.count >= 3) || cur.count >= 10 { flush() }
+                if w.newLine || pause > 0.6 || (endsSentence && cur.count >= 3) || cur.count >= 12 { flush() }
             }
             cur.append(w)
         }
