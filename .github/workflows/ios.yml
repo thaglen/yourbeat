@@ -53,6 +53,15 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/YourBeat.app Payload/
           zip -qry YourBeat.ipa Payload
           ls -la YourBeat.ipa
+      - name: Check App Store requirements in the built app
+        working-directory: ios
+        run: |
+          APP=Payload/YourBeat.app
+          test -f "$APP/PrivacyInfo.xcprivacy" || { echo "PrivacyInfo.xcprivacy is missing from the app"; exit 1; }
+          plutil -lint "$APP/PrivacyInfo.xcprivacy"
+          [ "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$APP/Info.plist")" = "false" ] \
+            || { echo "ITSAppUsesNonExemptEncryption is not set to NO"; exit 1; }
+          echo "Privacy manifest and encryption setting present."
       - uses: actions/upload-artifact@v4
         with:
           name: YourBeat-ipa

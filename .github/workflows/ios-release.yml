@@ -1,0 +1,116 @@
+name: iOS release (App Store Connect)
+# Builds a signed YourBeat and uploads it to App Store Connect, where it appears in TestFlight
+# and can then be submitted for review. Run by hand from the Actions tab. RELEASE-iOS.md has the setup.
+#
+# Signing is automatic and cloud-managed: Xcode uses the App Store Connect API key to make the
+# certificates and profiles it needs, so no certificate or profile is stored in this repository.
+# That needs an API key with the Admin role.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   ASC_KEY_ID       the API key's Key ID
+#   ASC_ISSUER_ID    the Issuer ID shown above the keys list
+#   ASC_KEY_P8       the whole contents of the downloaded AuthKey_<id>.p8 file
+#   APPLE_TEAM_ID    the 10-character Team ID from the developer account's Membership page
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label
+        default: macos-15-intel
+permissions:
+  contents: read
+concurrency:
+  group: ios-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 60
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - name: Choose the build number
+        # Build numbers must only ever go up for App Store Connect. Builds 1-13 were sideload builds.
+        run: echo "BUILD_NUMBER=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - name: Check the signing secrets are set
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          missing=""
+          [ -n "$ASC_KEY_ID" ] || missing="$missing ASC_KEY_ID"
+          [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
+          [ -n "$ASC_KEY_P8" ] || missing="$missing ASC_KEY_P8"
+          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing. See RELEASE-iOS.md."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Use the newest Xcode on the runner
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version
+      - name: Fetch ONNX Runtime (official Microsoft NuGet package)
+        working-directory: ios
+        run: |
+          curl -sSL --retry 6 --retry-delay 10 --retry-all-errors -o ort.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg
+          echo "a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db  ort.nupkg" | shasum -a 256 -c -
+          unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
+          mkdir -p Frameworks
+          unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Install the API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          chmod 600 "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
+      - name: Archive (signed)
+        working-directory: ios
+        run: |
+          # project.yml turns signing off for the sideload build; these settings turn it back on here only.
+          xcodebuild archive -project YourBeat.xcodeproj -scheme YourBeat -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/YourBeat.xcarchive \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY="Apple Development" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" > archive.log 2>&1 \
+            || (grep -E "error:|fatal|Provisioning|signing" archive.log | sort -u | head -80; tail -40 archive.log; exit 1)
+          echo "Archived build $BUILD_NUMBER"
+      - name: Sign for the App Store and upload
+        working-directory: ios
+        run: |
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive -archivePath build/YourBeat.xcarchive \
+            -exportOptionsPlist ExportOptions.plist -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            > export.log 2>&1 || (grep -E "error|Error|fatal" export.log | sort -u | head -80; tail -40 export.log; exit 1)
+          tail -5 export.log
+          echo "::notice::Uploaded YourBeat build $BUILD_NUMBER. It appears in App Store Connect > TestFlight after Apple processes it (usually 10-30 minutes)."
+      - name: Remove the API key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"
