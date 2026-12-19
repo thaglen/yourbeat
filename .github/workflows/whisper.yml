@@ -1,6 +1,7 @@
 name: Export lyrics model (Whisper)
 on:
   push:
+    branches: ['claude/**']
     paths: ['tools/export_whisper.py', '.github/workflows/whisper.yml']
   workflow_dispatch:
 permissions:
@@ -26,7 +27,6 @@ jobs:
       - name: Export, quantize and check against the original model
         run: python tools/export_whisper.py whisper
       - name: Publish to the "whisper-v1" release
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-430mw8'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
