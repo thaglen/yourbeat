@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 
 /// On-device stem separation with HT-Demucs 6-stem (ONNX) via ONNX Runtime.
 /// Splits the song into 7.8 s windows with 25% overlap and triangular overlap-add,
@@ -264,56 +265,117 @@ enum TempoDetector {
     }
 }
 
-/// Tempo and first-beat estimate from the drum stem (onset envelope autocorrelation, 10 ms frames).
+/// Tempo and first-beat estimate (the drum stem after splitting, or the whole song at import).
+/// Onsets come from spectral flux in three bands (kick, snare and body, cymbals) every 10 ms. The beat period is the
+/// strongest autocorrelation peak between 60 and 200 BPM, weighted towards common tempos, and is then fine-tuned so a
+/// steady beat grid lines up with the onsets over the whole song (to about 0.05 BPM, so the click doesn't drift).
 struct BeatTracker {
-    private var env: [Float] = []
-    private var prev: Float = 0, carry = 0, accE: Float = 0
-    static let hop = 441
+    static let hop = 441, N = 1024
+    private var low: [Float] = [], mid: [Float] = [], high: [Float] = []
+    private var pending: [Float] = []
+    private var prevLog = [Float](repeating: 0, count: N / 2)
+    private var window = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: N, isHalfWindow: false)
+    private var dft = vDSP.DFT(count: N, direction: .forward, transformType: .complexReal, ofType: Float.self)
+    private var frame = [Float](repeating: 0, count: N)
+    private var re = [Float](repeating: 0, count: N / 2), im = [Float](repeating: 0, count: N / 2)
+    private var oRe = [Float](repeating: 0, count: N / 2), oIm = [Float](repeating: 0, count: N / 2)
+    // band edges in FFT bins (43 Hz each): 30-120 Hz, 150-4000 Hz, 5-16 kHz
+    private static let bandBins: [(Int, Int)] = [(1, 3), (4, 93), (116, 372)]
+
+    init() { pending.reserveCapacity(262_144 + Self.N) }
 
     mutating func feed(_ L: UnsafeMutablePointer<Float>, _ R: UnsafeMutablePointer<Float>, _ n: Int) {
-        for i in 0..<n {
-            let v = (L[i] + R[i]) * 32768
-            accE += v * v
-            carry += 1
-            if carry == BeatTracker.hop {
-                let e = log1p(accE / Float(BeatTracker.hop) / 1e5)
-                env.append(max(0, e - prev))
-                prev = e; carry = 0; accE = 0
+        for i in 0..<n { pending.append((L[i] + R[i]) * 0.5) }
+        var start = 0
+        while pending.count - start >= Self.N {
+            analyse(at: start)
+            start += Self.hop
+        }
+        pending.removeFirst(start)
+    }
+
+    private mutating func analyse(at o: Int) {
+        guard let dft else { return }
+        pending.withUnsafeBufferPointer { p in
+            vDSP.multiply(UnsafeBufferPointer(rebasing: p[o..<(o + Self.N)]), window, result: &frame)
+        }
+        let half = Self.N / 2
+        for i in 0..<half { re[i] = frame[2 * i]; im[i] = frame[2 * i + 1] }
+        dft.transform(inputReal: re, inputImaginary: im, outputReal: &oRe, outputImaginary: &oIm)
+        var flux: [Float] = [0, 0, 0]
+        for (b, (lo, hi)) in Self.bandBins.enumerated() {
+            for k in lo..<min(hi, half) {
+                let lm = log1p((oRe[k] * oRe[k] + oIm[k] * oIm[k]).squareRoot() * 50)
+                flux[b] += max(0, lm - prevLog[k])
+                prevLog[k] = lm
             }
         }
+        low.append(flux[0]); mid.append(flux[1]); high.append(flux[2])
+    }
+
+    /// The combined onset strength per 10 ms frame, each band scaled to the same spread.
+    var envelope: [Float] {
+        func sd(_ x: [Float]) -> Float {
+            let m = x.reduce(0, +) / Float(max(1, x.count))
+            return max(1e-6, (x.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Float(max(1, x.count))).squareRoot())
+        }
+        let a = sd(low), b = sd(mid), c = sd(high)
+        return (0..<low.count).map { low[$0] / a + mid[$0] / b + 0.5 * high[$0] / c }
     }
 
     func estimate() -> (bpm: Double, offset: Int64)? {
+        let env = envelope
         let F = env.count
         if F < 400 { return nil }
         let m = env.reduce(0, +) / Float(F)
         let e = env.map { $0 - m }
-        let minLag = 30, maxLag = 100
-        var ac = [Float](repeating: 0, count: maxLag + 2)
-        for lag in (minLag - 1)...(maxLag + 1) {
-            var c: Float = 0
-            for f in 0..<(F - lag) { c += e[f] * e[f + lag] }
-            ac[lag] = c / Float(F - lag)
+        // autocorrelation for lags 29...102 frames (206 to 59 BPM)
+        var ac = [Double](repeating: 0, count: 104)
+        e.withUnsafeBufferPointer { p in
+            for lag in 29...102 {
+                var c: Float = 0
+                vDSP_dotpr(p.baseAddress!, 1, p.baseAddress! + lag, 1, &c, vDSP_Length(F - lag))
+                ac[lag] = Double(c) / Double(F - lag)
+            }
         }
-        var best = minLag, bestScore = -Float.infinity
-        for lag in minLag...maxLag {
-            let bpm = 6000.0 / Double(lag)
-            let pref = Float(exp(-0.5 * pow(log2(bpm / 115) / 0.6, 2)))
-            let s = ac[lag] * pref
-            if s > bestScore { bestScore = s; best = lag }
+        func acAt(_ l: Double) -> Double { let i = Int(l), f = l - Double(i); return ac[i] * (1 - f) + ac[i + 1] * f }
+        // strongest period between 60 and 200 BPM, gently preferring tempos near 105 BPM
+        var lag = 60.0, bestScore = -Double.infinity
+        for l10 in 300...1000 {
+            let l = Double(l10) / 10
+            let pref = exp(-0.5 * pow(log2(6000 / l / 105) / 0.6, 2))
+            let s = acAt(l) * pref
+            if s > bestScore { bestScore = s; lag = l }
         }
-        let y0 = ac[best - 1], y1 = ac[best], y2 = ac[best + 1]
-        let den = y0 - 2 * y1 + y2
-        let lag = Double(best) + (den != 0 ? Double(0.5 * (y0 - y2) / den) : 0)
-        let bpm = (6000 / lag * 10).rounded() / 10
-        var bestPh = 0, bestSum = -Float.infinity
-        for ph in 0..<best {
-            var s: Float = 0
-            var f = Double(ph)
-            while Int(f.rounded()) < F { s += e[Int(f.rounded())]; f += lag }
-            if s > bestSum { bestSum = s; bestPh = ph }
+        // fine-tune: the beat grid (period and phase) that lines up best with the onsets across the whole song
+        let (refined, phase) = BeatTracker.fit(env, around: lag)
+        let bpm = (6000 / refined * 100).rounded() / 100
+        return (bpm, Int64(phase * Double(BeatTracker.hop)) + Int64(BeatTracker.N / 2))
+    }
+
+    /// Best period (frames) within ±1.5 % of `lag`, and its phase, by the mean onset strength on the grid.
+    static func fit(_ env: [Float], around lag: Double) -> (lag: Double, phase: Double) {
+        let F = env.count
+        var best = (score: -Double.infinity, lag: lag, phase: 0.0)
+        env.withUnsafeBufferPointer { e in
+            for k in 0...60 {
+                let l = lag * (0.985 + 0.0005 * Double(k))
+                var ph = 0.0
+                while ph < l {
+                    var s = 0.0, n = 0
+                    var pos = ph
+                    while pos < Double(F - 2) {
+                        let i = Int(pos), f = Float(pos - Double(i))
+                        s += Double(e[i] * (1 - f) + e[i + 1] * f)
+                        n += 1
+                        pos += l
+                    }
+                    if n > 0, s / Double(n) > best.score { best = (s / Double(n), l, ph) }
+                    ph += 0.5
+                }
+            }
         }
-        return (bpm, Int64(bestPh * BeatTracker.hop))
+        return (best.lag, best.phase)
     }
 }
 
