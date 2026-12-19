@@ -38,7 +38,10 @@ enum ChordDetector {
             let a = Int(bounds[k]) / hop, z = max(a + 1, Int(bounds[k + 1]) / hop)
             var h = [Float](repeating: 0, count: 12), b = [Float](repeating: 0, count: 12)
             var e: Float = 0, n = 0
-            for f in a..<min(z, hc.count) {
+            // the last beat can start after the last full analysis window (the final ~0.15 s of the song):
+            // an empty range there, not a crash
+            let hi = min(z, hc.count)
+            for f in a..<max(a, hi) {
                 for i in 0..<12 { h[i] += hc[f][i]; b[i] += bc[f][i] }
                 e += he[f]; n += 1
             }
@@ -62,11 +65,12 @@ enum ChordDetector {
             score[k][24] = s.loud ? 0.35 : 2   // quiet: no chord
         }
 
+        guard !segs.isEmpty else { return [] }
         // Viterbi: staying on a chord is favoured over switching every beat
         let switchCost: Float = 0.18
         var best = score[0]
         var back = [[Int]](repeating: [Int](repeating: 0, count: S), count: segs.count)
-        for k in 1..<segs.count {
+        for k in stride(from: 1, to: segs.count, by: 1) {
             let top = best.indices.max { best[$0] < best[$1] }!
             var next = [Float](repeating: 0, count: S)
             for c in 0..<S {

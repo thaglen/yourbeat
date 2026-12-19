@@ -45,6 +45,9 @@ final class ChordTests: XCTestCase {
             if name == prog[n % prog.count].0 { right += 1 }
         }
         XCTAssertGreaterThanOrEqual(right, 7, "chords right: \(right) of 8")
+        // a beat that starts in the last 0.05 s of the song (after the last full analysis window) used to crash
+        let late = try ChordDetector.detect(songId: id, length: Int64(frames), bpm: 120, beatOffset: Int64(0.45 * kSampleRate))
+        XCTAssertFalse(late.isEmpty)
         XCTAssertEqual(ChordDetector.transpose("Am", by: 2), "Bm")
         XCTAssertEqual(ChordDetector.transpose("Bb", by: -3), "G")
     }
