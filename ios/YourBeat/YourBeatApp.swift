@@ -683,6 +683,7 @@ struct SettingsView: View {
             } header: { Text("Splitting") } footer: {
                 Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and more memory, and iOS may stop it.")
             }
+            LyricsEngineSection()
             Section {
                 NavigationLink { StorageView() } label: { Label("Storage", systemImage: "internaldrive") }
             }
