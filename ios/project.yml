@@ -8,7 +8,12 @@ targets:
   YourBeat:
     type: application
     platform: iOS
-    sources: [YourBeat]
+    sources:
+      - path: YourBeat
+      # demo songs, pre-split, fetched by CI from the demos-v1 release (not in git)
+      - path: Demos
+        type: folder
+        optional: true
     dependencies:
       - framework: Frameworks/onnxruntime.xcframework
         embed: false
@@ -25,8 +30,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.yourbeat.YourBeat
-        MARKETING_VERSION: "0.8.1"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "0.9.0"
+        CURRENT_PROJECT_VERSION: "17"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: YourBeat/YourBeat-Bridging-Header.h

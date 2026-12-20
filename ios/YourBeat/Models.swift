@@ -124,6 +124,8 @@ struct Song: Codable, Identifiable, Hashable {
 
     var duration: Double { Double(length) / kSampleRate }
     var isFavorite: Bool { favorite ?? false }
+    /// A demo song that ships with the app; its audio lives in the app bundle and takes no space.
+    var isBundledDemo: Bool { id.hasPrefix(BundledDemos.idPrefix) }
 }
 
 enum Paths {
@@ -139,9 +141,15 @@ enum Paths {
     static func meta(_ id: String) -> URL { dir(id).appendingPathComponent("song.json") }
     // Songs are stored compressed (.m4a). Songs from builds before 0.6 have raw .caf files,
     // which are used until they're compressed in Settings › Storage.
-    static func original(_ id: String) -> URL { existing(dir(id), "original") }
-    static func stem(_ id: String, _ i: Int) -> URL { existing(dir(id), "stem\(i)") }
+    // Demo songs that ship with the app read their audio from the app bundle (see BundledDemos).
+    static func original(_ id: String) -> URL { existing(id, "original") }
+    static func stem(_ id: String, _ i: Int) -> URL { existing(id, "stem\(i)") }
     static func click(_ id: String) -> URL { existing(dir(id), "click") }
+    private static func existing(_ id: String, _ name: String) -> URL {
+        let u = existing(dir(id), name)
+        if !FileManager.default.fileExists(atPath: u.path), let b = BundledDemos.file(id, name) { return b }
+        return u
+    }
     private static func existing(_ d: URL, _ name: String) -> URL {
         let caf = d.appendingPathComponent(name + ".caf")
         return FileManager.default.fileExists(atPath: caf.path) ? caf : d.appendingPathComponent(name + ".m4a")

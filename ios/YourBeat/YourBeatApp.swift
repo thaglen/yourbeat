@@ -318,6 +318,7 @@ struct LibraryView: View {
             .onAppear {
                 checkInterruptedSplit()
                 DemoSeed.seed(library)
+                BundledDemos.seed(library)
                 if DemoSeed.openFirst, path.isEmpty, let first = library.songs.first(where: { $0.separated }) { path.append(first.id) }
             }
             .navigationDestination(for: String.self) { id in SongView(songId: id) }

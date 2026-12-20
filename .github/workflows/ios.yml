@@ -35,6 +35,13 @@ jobs:
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
           ls Frameworks
+      - name: Fetch the demo songs (pre-split, from the demos-v1 release)
+        working-directory: ios
+        run: |
+          curl -sSL --retry 6 --retry-delay 10 --retry-all-errors -o demos.zip https://github.com/thaglen/yourbeat/releases/download/demos-v1/demos.zip
+          echo "5e47a42fd61b28b6eaadb194c643b1cc50ab4ff366e3b4f26f06a98d3cdd111a  demos.zip" | shasum -a 256 -c -
+          unzip -q -o demos.zip -d Demos
+          ls -la Demos
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
@@ -87,6 +94,13 @@ jobs:
           unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: Fetch the demo songs (pre-split, from the demos-v1 release)
+        working-directory: ios
+        run: |
+          curl -sSL --retry 6 --retry-delay 10 --retry-all-errors -o demos.zip https://github.com/thaglen/yourbeat/releases/download/demos-v1/demos.zip
+          echo "5e47a42fd61b28b6eaadb194c643b1cc50ab4ff366e3b4f26f06a98d3cdd111a  demos.zip" | shasum -a 256 -c -
+          unzip -q -o demos.zip -d Demos
+          ls -la Demos
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
@@ -97,7 +111,7 @@ jobs:
           echo "Simulator $UDID"
           xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
             CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|Test Case|crash|Fatal" test.log | head -80; tail -60 test.log; exit 1)
-          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |tempo from|tempo test|whisper |chords found|compressed:|demo song|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
   screenshots:
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 40
