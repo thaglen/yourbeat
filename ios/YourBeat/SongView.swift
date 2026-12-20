@@ -34,6 +34,10 @@ struct SongView: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         transport(song)
+                        if let c = song.credit {
+                            Text(c).font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                        }
                         stageButtons(song)
                         if !song.separated || splitting { splitCard(song) }
                         if song.separated && !splitting { mixer(song) }

@@ -11,6 +11,8 @@ enum BundledDemos {
         var artist: String?
         var length: Int64
         var peaks: [Float]
+        /// Attribution the song's license asks for, shown on the song and in Settings › Demo song credits.
+        var credit: String?
     }
     struct Manifest: Codable { var version: Int; var demos: [Entry] }
 
@@ -32,6 +34,8 @@ enum BundledDemos {
         return FileManager.default.fileExists(atPath: u.path) ? u : nil
     }
 
+    static var credits: [String] { manifest?.demos.compactMap { $0.credit } ?? [] }
+
     /// Adds demos this iPhone hasn't had yet, then finds their tempo and chords in the background.
     @MainActor static func seed(_ library: Library) {
         guard !DemoSeed.enabled, let m = manifest else { return }
@@ -44,6 +48,7 @@ enum BundledDemos {
             guard library.song(id) == nil else { continue }
             var s = Song(id: id, name: e.name, createdAt: now.addingTimeInterval(Double(-k)), length: e.length, peaks: e.peaks)
             s.artist = e.artist
+            s.credit = e.credit
             s.folder = folder
             s.separated = true
             library.save(s)

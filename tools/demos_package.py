@@ -1,18 +1,13 @@
 """Encode split demo songs as m4a and write Demos/demos.json for the app bundle.
-usage: package.py srcdir outdir   (srcdir/<slug>/{original,stem0..5}.wav, names from NAMES)"""
+usage: demos_package.py songs.json srcdir outdir
+songs.json: [{"slug", "name", "artist", "credit"}], audio in srcdir/<slug>/{original,stem0..5}.wav (stems from demos_split.py)"""
 import sys, os, json, subprocess, numpy as np, soundfile as sf
 
-NAMES = {
-    "Alive_-_The_Soundlings": ("alive", "Alive", "The Soundlings"),
-    "All_On_You_-_Anno_Domini_Beats": ("all-on-you", "All On You", "Anno Domini Beats"),
-    "Breaking_-_Anno_Domini_Beats": ("breaking", "Breaking", "Anno Domini Beats"),
-    "Neon_Green_feat_Dasha_-_Golden_Palms": ("neon-green", "Neon Green (feat. Dasha)", "Golden Palms"),
-    "Sugar_-_Anno_Domini_Beats": ("sugar", "Sugar", "Anno Domini Beats"),
-}
-src, out = sys.argv[1], sys.argv[2]
+songs, src, out = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
 os.makedirs(out, exist_ok=True)
 demos = []
-for d, (slug, name, artist) in NAMES.items():
+for e in songs:
+    d, slug = e["slug"], e["slug"]
     x, sr = sf.read(f"{src}/{d}/original.wav", dtype="float32", always_2d=True)
     n = len(x)
     # same as PeakBuilder: 800 buckets of max (|l|+|r|)/2
@@ -24,7 +19,7 @@ for d, (slug, name, artist) in NAMES.items():
     for f, br in [("original", "192k")] + [(f"stem{k}", "128k") for k in range(6)]:
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"{src}/{d}/{f}.wav", "-c:a", "aac", "-b:a", br,
                         "-movflags", "+faststart", f"{od}/{f}.m4a"], check=True)
-    demos.append({"slug": slug, "name": name, "artist": artist, "length": n,
+    demos.append({"slug": slug, "name": e["name"], "artist": e["artist"], "credit": e["credit"], "length": n,
                   "peaks": [round(float(p), 3) for p in peaks]})
     print(slug, n, flush=True)
 json.dump({"version": 1, "demos": demos}, open(f"{out}/demos.json", "w"), separators=(",", ":"))
