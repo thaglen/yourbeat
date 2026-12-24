@@ -1,6 +1,7 @@
 name: iOS build
 on:
   push:
+    branches: ['**']   # not tags: the release workflow builds those
     paths: ['ios/**', '.github/workflows/ios.yml']
   workflow_dispatch:
     inputs:
@@ -132,7 +133,17 @@ jobs:
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
           echo "Simulator $UDID"
-          xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+          xcodebuild build-for-testing -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || (grep -E "error:" build.log | sort -u | head -40; tail -40 build.log; exit 1)
+          # A freshly started simulator's audio service can take too long to answer the first app that uses sound,
+          # and Apple's code then aborts the app (_ReportRPCTimeout in AURemoteIO::Initialize). So start the simulator
+          # after the build and use sound once first. This run's result is ignored; every test still has to pass below.
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b > /dev/null
+          xcodebuild test-without-building -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+            -only-testing:YourBeatTests/PlayerEngineTests/testStoppingJustBeforeTheEndRewinds > warmup.log 2>&1 && echo "Sound is ready" || echo "The sound warm-up failed"
+          rm -f ~/Library/Logs/DiagnosticReports/YourBeat*.ips
+          xcodebuild test-without-building -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
             ${{ matrix.only }} CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|crash|Fatal|Restarting" test.log | head -80; tail -60 test.log; exit 1)
       - name: Results
         if: always()

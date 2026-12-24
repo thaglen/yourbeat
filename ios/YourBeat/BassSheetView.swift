@@ -257,7 +257,7 @@ struct BassLineLayout {
         self.page = page; self.width = width; self.show = show
         gutter = show == .tab ? 24 : 34 + CGFloat(abs(page.key)) * 8
         let beats = CGFloat(page.chart.beatsPerBar)
-        perLine = max(1, min(8, Int((width - gutter) / (beats * (page.busy ? 58 : 38)))))
+        perLine = max(1, min(8, Int((width - gutter) / (beats * (page.busy ? 72 : 38)))))
         let tab = CGFloat(page.tuning.open.count - 1) * 13 + 14
         height = show == .tab ? 26 + tab : show == .notes ? 38 + 36 + 36 : 38 + 36 + 46 + tab
     }

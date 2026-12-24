@@ -1,7 +1,10 @@
 name: Export separation models
 on:
   push:
-    paths: ['tools/export_models.py', '.github/workflows/models.yml']
+    # Branches only: path filters don't apply to tags, so every release tag used to delete and republish
+    # the models the app downloads.
+    branches: ['**']
+    paths: ['tools/export_models.py']
   workflow_dispatch:
 permissions:
   contents: write
