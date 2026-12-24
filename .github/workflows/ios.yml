@@ -178,6 +178,8 @@ jobs:
           unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: No demo songs in the screenshots build (it draws its own sample songs)
+        run: mkdir -p ios/Demos
       - name: Generate project
         working-directory: ios
         run: xcodegen generate

@@ -5,7 +5,8 @@ import AVFoundation
 /// The demo songs that ship with the app: every listed song has its 7 audio files, each readable and the right length.
 final class BundledDemosTests: XCTestCase {
     func testDemosAreBundled() throws {
-        try XCTSkipIf(BundledDemos.directory == nil, "This build has no demo songs (see fetch-demos.sh)")
+        let files = BundledDemos.directory.flatMap { try? FileManager.default.contentsOfDirectory(atPath: $0.path) } ?? []
+        try XCTSkipIf(files.isEmpty, "This build has no demo songs (see fetch-demos.sh)")
         let m = try XCTUnwrap(BundledDemos.manifest, "Demos/demos.json is missing from the app bundle")
         XCTAssertEqual(m.demos.count, 4)
         for e in m.demos {

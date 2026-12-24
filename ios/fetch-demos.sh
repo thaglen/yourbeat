@@ -16,6 +16,7 @@ done
 if [ -z "$got" ]; then
   if [ "${1:-}" = required ]; then echo "::error::The demo songs (draft release demos-v1) are missing. Upload them again first."; exit 1; fi
   echo "::warning::No demo songs (draft release demos-v1), so this build has none."
+  mkdir Demos   # the project lists this folder, so the build stops if it is not there
   exit 0
 fi
 cat demo-parts/demos.zip.* > demos.zip
