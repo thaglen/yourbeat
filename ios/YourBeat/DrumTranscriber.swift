@@ -31,7 +31,14 @@ enum DrumTranscriber {
             for b in 0..<bands where mid[b] >= lo && mid[b] < hi { s += Double(V[o + b] * V[o + b]) }
             return s
         }
-        var out = kicks.map { DrumHit(time: time($0), drum: .kick) }
+        func tom(_ hz: Double) -> Drum { hz < 110 ? .floorTom : hz < 160 ? .midTom : .highTom }
+        // a low tom lands in the kick layer, but a kick has nearly the same pitch all through a song
+        let kickHz = kicks.map { pitch(x, at: time($0)) }
+        let kickUsual = kickHz.isEmpty ? 0 : kickHz.sorted()[kickHz.count / 2]
+        var out = zip(kicks, kickHz).map { f, hz in
+            let high = hz > max(75, kickUsual * 1.4) && !snares.contains { abs($0 - f) < 3 }
+            return DrumHit(time: time(f), drum: high ? tom(hz) : .kick)
+        }
 
         // a tom sets off the snare layer, but with far less noise for its body than this kit's snare
         let noise = snares.map { f -> Double in
@@ -43,7 +50,7 @@ enum DrumTranscriber {
         for (k, f) in snares.enumerated() {
             guard noise[k] < usual - 3.5, !kicks.contains(where: { abs($0 - f) < 3 }) else { out.append(DrumHit(time: time(f), drum: .snare)); continue }
             let hz = pitch(x, at: time(f))
-            out.append(DrumHit(time: time(f), drum: hz < 75 ? .kick : hz < 110 ? .floorTom : hz < 160 ? .midTom : .highTom))
+            out.append(DrumHit(time: time(f), drum: hz < 75 ? .kick : tom(hz)))
         }
 
         // how long the top end rings on tells a closed hi-hat from an open one, and from a crash

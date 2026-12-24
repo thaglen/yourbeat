@@ -434,7 +434,7 @@ struct ScoreLineLayout {
             for (k, name) in page.lineNames.enumerated() {
                 let y = tabTop + CGFloat(k) * tabGap
                 rule(&ctx, 18, end, y, faint)
-                ctx.draw(Text(name).font(.system(size: 9.5, weight: .semibold)).foregroundColor(ink.opacity(0.6)), at: CGPoint(x: 8, y: y))
+                ctx.draw(Text(name).font(.system(size: name.count > 1 ? 8.5 : 9.5, weight: .semibold)).foregroundColor(ink.opacity(0.6)), at: CGPoint(x: name.count > 1 ? 10 : 8, y: y))
             }
         }
         let top = show == .tab ? tabTop : staffTop, bottom = show == .notes ? staffBottom : tabBottom
@@ -462,7 +462,8 @@ struct ScoreLineLayout {
                 let wide: CGFloat = m.text.count > 1 ? 17 : 11
                 // a gap in the string behind the number
                 ctx.fill(Path(CGRect(x: p.x - wide / 2, y: p.y - 6, width: wide, height: 12)), with: .color(Color(hex: 0x101318)))
-                ctx.draw(Text(m.text).font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit()).foregroundColor(ink), at: p)
+                ctx.draw(Text(m.text).font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit()).foregroundColor(ink),
+                         at: CGPoint(x: p.x, y: page.part == .drums && m.text != "X" ? p.y - 1.5 : p.y))  // small letters sit low
             }
         }
     }

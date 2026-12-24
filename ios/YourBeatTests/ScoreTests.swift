@@ -57,7 +57,7 @@ final class ScoreTests: XCTestCase {
         let got = DrumTranscriber.hits(x)
         let toms: Set<Drum> = [.highTom, .midTom, .floorTom]
         func kind(_ d: Drum) -> String { toms.contains(d) ? "tom" : [.closedHat, .openHat].contains(d) ? "hi-hat" : "\(d)" }
-        for (name, least) in [("kick", 0.95), ("snare", 0.95), ("tom", 0.75), ("crash", 0.6), ("hi-hat", 0.6)] {
+        for (name, least) in [("kick", 0.95), ("snare", 0.95), ("tom", 0.75), ("crash", 0.6), ("hi-hat", 0.5)] {
             let want = ref.filter { kind($0.drum) == name }, found = got.filter { kind($0.drum) == name }
             let right = want.filter { w in found.contains { abs($0.time - w.t) < 0.03 } }.count
             let wrong = found.filter { f in !want.contains { abs($0.t - f.time) < 0.03 } }.count
@@ -65,6 +65,13 @@ final class ScoreTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(Double(right), least * Double(want.count), name)
             XCTAssertLessThanOrEqual(wrong, max(1, want.count / 10), name)
         }
+        // hi-hats under a kick or snare can't be heard; writing the part down fills them in
+        let written = Quantizer.drums(got, beats: (0..<70).map { (0.3 + Double($0) * 60 / 110) * kSampleRate })
+        func hats(_ d: Int) -> Bool { d == Drum.closedHat.rawValue || d == Drum.openHat.rawValue }
+        let want = Set(ref.filter { hats($0.drum.rawValue) }.map(\.q)), have = Set(written.filter { hats($0.midi) }.map(\.start))
+        print("score test: hi-hats written: \(want.intersection(have).count) of \(want.count), \(have.subtracting(want).count) extra")
+        XCTAssertGreaterThanOrEqual(want.intersection(have).count, want.count * 85 / 100)
+        XCTAssertLessThanOrEqual(have.subtracting(want).count, 4)
         XCTAssertTrue(DrumTranscriber.hits([Float](repeating: 0, count: 200_000)).isEmpty)
         XCTAssertTrue(DrumTranscriber.hits([]).isEmpty)
     }

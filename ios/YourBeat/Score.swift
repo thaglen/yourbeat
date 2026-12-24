@@ -221,10 +221,16 @@ enum Quantizer {
         for (k, h) in hits.enumerated() { at[snap(pos[k]), default: []].insert(h.drum) }
         let cymbals: Set<Drum> = [.closedHat, .openHat, .crash]
         func ticks(_ q: Int) -> Bool { !(at[q] ?? []).isDisjoint(with: [.closedHat, .openHat]) }
+        // a louder drum hides a hi-hat that keeps going on both sides of it, even a few in a row
+        func hides(_ q: Int) -> Bool { at[q].map { $0.isDisjoint(with: cymbals) && !$0.isDisjoint(with: [.kick, .snare]) } ?? false }
         var covered: [Int] = []
-        for (q, d) in at where d.isDisjoint(with: cymbals) && !d.isDisjoint(with: [.kick, .snare]) {
-            // a louder drum hides a hi-hat that keeps going on both sides of it
-            if ticks(q - 1) && ticks(q + 1) && (ticks(q - 2) || ticks(q + 2)) || ticks(q - 2) && ticks(q + 2) && (ticks(q - 4) || ticks(q + 4)) { covered.append(q) }
+        for step in [1, 2] {
+            for q in at.keys where ticks(q) && hides(q + step) {
+                var next = q + step
+                while hides(next), next - q <= 4 * step { next += step }
+                guard ticks(next), next - q <= 4 * step, (-8...8).filter({ ticks(q + $0 * step) }).count >= 5 else { continue }
+                covered += Array(stride(from: q + step, to: next, by: step))
+            }
         }
         for q in covered { at[q]!.insert(.closedHat) }
         let starts = at.keys.sorted()

@@ -186,7 +186,8 @@ enum GuitarFingering {
                 var b = State(cost: .infinity, hand: 1, from: 0)
                 for (j, p) in table[k - 1].enumerated() {
                     let move = low.map { Double(abs($0 - p.hand)) } ?? 0
-                    let v = p.cost + own + (move <= 3 ? move * 0.2 : 0.6 + (move - 3) * 0.6)
+                    // past a point a jump is a jump: then the easier shape wins
+                    let v = p.cost + own + (move <= 3 ? move * 0.2 : min(3, 0.6 + (move - 3) * 0.6))
                     if v < b.cost { b = State(cost: v, hand: low ?? p.hand, from: j) }
                 }
                 row.append(b)
