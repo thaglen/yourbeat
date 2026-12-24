@@ -338,6 +338,7 @@ struct LibraryView: View {
             .onAppear {
                 checkInterruptedSplit()
                 DemoSeed.seed(library)
+                BundledDemos.seed(library)
                 if DemoSeed.openFirst, path.isEmpty, let first = library.songs.first(where: { $0.separated }) { path.append(first.id) }
             }
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
@@ -708,6 +709,13 @@ struct SettingsView: View {
                 NavigationLink { StorageView() } label: { Label("Storage", systemImage: "internaldrive") }
             }
             ScorePrivacySection()
+            if !BundledDemos.credits.isEmpty {
+                Section {
+                    ForEach(BundledDemos.credits, id: \.self) { Text($0).font(.footnote) }
+                } header: { Text("Demo song credits") } footer: {
+                    Text("The demo songs are used under Creative Commons licenses. Thank you to the artists.")
+                }
+            }
             Section { } footer: {
                 Text(AppVersion.text).font(.footnote.monospacedDigit()).frame(maxWidth: .infinity)
             }

@@ -37,6 +37,13 @@ jobs:
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
           ls Frameworks
+      - name: Fetch the demo songs (pre-split, from the demos-v1 release)
+        working-directory: ios
+        run: |
+          curl -sSL --retry 6 --retry-delay 10 --retry-all-errors -o demos.zip https://github.com/thaglen/yourbeat/releases/download/demos-v1/demos.zip
+          echo "c6e25c5ebb5ac686df322fd8d9b11a00c8a0d5317d587f1815ce8259c699321e  demos.zip" | shasum -a 256 -c -
+          unzip -q -o demos.zip -d Demos
+          ls -la Demos
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
@@ -110,6 +117,13 @@ jobs:
           unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: Fetch the demo songs (pre-split, from the demos-v1 release)
+        working-directory: ios
+        run: |
+          curl -sSL --retry 6 --retry-delay 10 --retry-all-errors -o demos.zip https://github.com/thaglen/yourbeat/releases/download/demos-v1/demos.zip
+          echo "c6e25c5ebb5ac686df322fd8d9b11a00c8a0d5317d587f1815ce8259c699321e  demos.zip" | shasum -a 256 -c -
+          unzip -q -o demos.zip -d Demos
+          ls -la Demos
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
@@ -124,7 +138,7 @@ jobs:
         if: always()
         working-directory: ios
         run: |
-          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|demo song|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
       - name: Why it crashed
         if: failure()
         run: |

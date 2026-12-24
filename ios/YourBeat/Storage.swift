@@ -98,7 +98,7 @@ struct StorageView: View {
                     }
                     .swipeActions {
                         Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") }
-                        if s.separated { Button { offload(s) ; measure() } label: { Label("Remove stems", systemImage: "square.stack.3d.down.right") }.tint(.orange) }
+                        if s.separated && !s.isBundledDemo { Button { offload(s) ; measure() } label: { Label("Remove stems", systemImage: "square.stack.3d.down.right") }.tint(.orange) }
                     }
                 }
             }
@@ -144,7 +144,7 @@ struct StorageView: View {
 
     private func offloadOld() {
         let cutoff = Date().addingTimeInterval(-60 * 86_400)
-        for s in library.songs where s.separated && (s.lastOpened ?? s.createdAt) < cutoff { offload(s) }
+        for s in library.songs where s.separated && !s.isBundledDemo && (s.lastOpened ?? s.createdAt) < cutoff { offload(s) }
         measure()
     }
 }

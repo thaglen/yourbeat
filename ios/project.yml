@@ -8,7 +8,12 @@ targets:
   YourBeat:
     type: application
     platform: iOS
-    sources: [YourBeat]
+    sources:
+      - path: YourBeat
+      # demo songs, pre-split, fetched by CI from the demos-v1 release (not in git)
+      - path: Demos
+        type: folder
+        optional: true
     dependencies:
       - framework: Frameworks/onnxruntime.xcframework
         embed: false

@@ -5,3 +5,5 @@ ios/*.ipa
 ios/Frameworks/
 ios/ort/
 ios/ort.nupkg
+ios/Demos/
+ios/demos.zip
