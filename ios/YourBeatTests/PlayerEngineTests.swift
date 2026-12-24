@@ -44,6 +44,34 @@ final class PlayerEngineTests: XCTestCase {
         p.pause()
     }
 
+    /// Playing a track on a stopped engine raises an Objective-C exception, which used to close the app.
+    func testPlayingOnAStoppedEngineDoesNotCrash() {
+        let engine = AVAudioEngine(), node = AVAudioPlayerNode()
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: floatStereo)
+        XCTAssertFalse(YBPlay(node, nil))
+    }
+
+    /// iOS stops the engine between starting it and starting the tracks: the player starts it again.
+    func testEngineStoppedJustBeforePlayingStartsAgain() throws {
+        let p = try playing(from: 0)
+        p.pause()
+        p.seek(to: length / 4)
+        var stops = 0
+        p.beforePlay = { if stops == 0 { stops += 1; $0.stop() } }
+        p.play(countIn: nil)
+        XCTAssertEqual(stops, 1)
+        XCTAssertTrue(p.isPlaying)
+        XCTAssertGreaterThanOrEqual(p.currentFrame, length / 4)
+        p.pause()
+        // and if it never stays up, the song waits where it was
+        p.seek(to: length / 4)
+        p.beforePlay = { $0.stop() }
+        p.play(countIn: nil)
+        XCTAssertFalse(p.isPlaying)
+        XCTAssertEqual(p.currentFrame, length / 4)
+    }
+
     func testAudioChangeKeepsThePlaceInTheSong() throws {
         let p = try playing(from: length / 2)
         p.handleConfigChange()
