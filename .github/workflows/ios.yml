@@ -19,7 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # the release download takes seconds; Homebrew takes minutes
+          (curl -sSL --retry 5 -o "$RUNNER_TEMP/xg.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q "$RUNNER_TEMP/xg.zip" -d "$RUNNER_TEMP/xg" && "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen" --version && echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH") || brew install xcodegen
       - name: Use the newest Xcode on the runner
         run: |
           ls -d /Applications/Xcode*.app || true
@@ -76,12 +78,24 @@ jobs:
           gh release create latest-ios ios/YourBeat.ipa --title "YourBeat iOS (latest build)" \
             --notes "Unsigned build for sideloading with Sideloadly. Commit ${GITHUB_SHA::7}." --prerelease
   test:
+    name: test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the real stem split and the lyrics model take most of the time, so they run beside the rest
+          - part: models
+            only: -only-testing:YourBeatTests/SeparatorTests -only-testing:YourBeatTests/WhisperTests
+          - part: everything else
+            only: -skip-testing:YourBeatTests/SeparatorTests -skip-testing:YourBeatTests/WhisperTests
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # the release download takes seconds; Homebrew takes minutes
+          (curl -sSL --retry 5 -o "$RUNNER_TEMP/xg.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q "$RUNNER_TEMP/xg.zip" -d "$RUNNER_TEMP/xg" && "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen" --version && echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH") || brew install xcodegen
       - name: Use the newest Xcode on the runner
         run: |
           ls -d /Applications/Xcode*.app || true
@@ -99,21 +113,48 @@ jobs:
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
-      - name: Run tests in the iPhone simulator (real 6-stem split)
+      - name: Run tests in the iPhone simulator
         working-directory: ios
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
           echo "Simulator $UDID"
           xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+<<<<<<< HEAD
             CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|Test Case|crash|Fatal" test.log | head -80; tail -60 test.log; exit 1)
           grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|bass test|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+=======
+            ${{ matrix.only }} CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|crash|Fatal|Restarting" test.log | head -80; tail -60 test.log; exit 1)
+      - name: Results
+        if: always()
+        working-directory: ios
+        run: |
+          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+      - name: Why it crashed
+        if: failure()
+        run: |
+          sleep 15
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/YourBeat*.ips 2>/dev/null | head -3); do echo "== $f"; python3 - "$f" <<'PY'
+          import json, sys
+          d = json.loads(open(sys.argv[1]).read().split('\n', 1)[1])
+          im = d.get('usedImages', [])
+          print(d.get('exception'), d.get('termination'), json.dumps(d.get('asi')), json.dumps(d.get('exceptionReason')))
+          def show(frames):
+              for x in frames[:40]: print('  ', im[x['imageIndex']].get('name'), x.get('symbol'), x.get('sourceFile', ''), x.get('sourceLine', ''))
+          show(d.get('lastExceptionBacktrace', []))
+          for th in d.get('threads', []):
+              if th.get('triggered'): show(th['frames'])
+          PY
+          done
+>>>>>>> app-store-prep
   screenshots:
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # the release download takes seconds; Homebrew takes minutes
+          (curl -sSL --retry 5 -o "$RUNNER_TEMP/xg.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q "$RUNNER_TEMP/xg.zip" -d "$RUNNER_TEMP/xg" && "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen" --version && echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH") || brew install xcodegen
       - name: Fetch ONNX Runtime (official Microsoft NuGet package)
         working-directory: ios
         run: |

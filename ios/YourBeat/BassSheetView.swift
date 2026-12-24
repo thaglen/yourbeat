@@ -225,7 +225,11 @@ struct BassPage {
         key = BassNotation.keySignature(zip(midi, chart.notes).map { (midi: $0, length: $1.end - $1.start) })
         let b = BassNotation.bars(chart)
         firstBar = b.first; bars = b.bars
-        busy = bars.filter { $0.filter { $0.note != nil && !$0.tiedFromPrevious }.count > 8 }.count * 5 > bars.count
+        // many notes, or runs of sixteenths that would touch: give each bar more room
+        busy = bars.filter { bar in
+            bar.filter { $0.note != nil && !$0.tiedFromPrevious }.count > 8
+                || zip(bar, bar.dropFirst()).contains { $0.note != nil && $1.note != nil && $0.length == 1 }
+        }.count * 8 > bars.count
     }
 }
 

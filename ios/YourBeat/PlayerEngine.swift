@@ -304,14 +304,17 @@ final class PlayerEngine: ObservableObject {
         isPlaying = false
     }
 
-    private func start(from requested: Int64, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) {
+    /// Called just before the tracks start; tests use it to stop the engine at the worst moment.
+    var beforePlay: ((AVAudioEngine) -> Void)?
+
+    private func start(from requested: Int64, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?, attempt: Int = 1) {
         // never start at the end: nothing would be scheduled, so it would sit there "playing" silence
         let from = PlayerEngine.startPoint(requested, end: playableEnd)
         stopNodes()
         PlayerEngine.activateSession()
         if !engine.isRunning {
             engine.prepare()
-            do { try engine.start() } catch { return }
+            do { try engine.start() } catch { pausedFrame = from; return }
         }
         generation += 1
         let gen = generation
@@ -358,8 +361,16 @@ final class PlayerEngine: ObservableObject {
             }
         }
         let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08))
-        for (p, _) in all { p.play(at: when) }
-        if leadFrames > 0 { countInNode.play(at: when) }
+        beforePlay?(engine)
+        var nodes = all.map(\.0)
+        if leadFrames > 0 { nodes.append(countInNode) }
+        guard engine.isRunning, nodes.allSatisfy({ YBPlay($0, when) }) else {
+            // iOS stopped the engine since the check above: start it again, or stay paused at this spot
+            stopNodes()
+            pausedFrame = from
+            if attempt < 3 { start(from: from, countIn: countIn, attempt: attempt + 1) }
+            return
+        }
         mark(PlaySegment(hostSec: AVAudioTime.seconds(forHostTime: when.hostTime), startFrame: from, leadFrames: leadFrames,
                          rate: rate, loop: loop.flatMap { from < $0.b ? $0 : nil }, stopped: false))
         isPlaying = true
