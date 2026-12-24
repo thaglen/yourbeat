@@ -8,6 +8,8 @@ enum DemoSeed {
 
     static var karaoke: Bool { ProcessInfo.processInfo.arguments.contains("-YBKaraoke") }
     static var beat: Bool { ProcessInfo.processInfo.arguments.contains("-YBBeat") }
+    /// -YBBass opens a made-up bass part as tab and sheet music.
+    static var bass: Bool { ProcessInfo.processInfo.arguments.contains("-YBBass") }
 
     /// -YBResult shows a made-up game result with records, for screenshots.
     static var result: GameResult? {
@@ -48,7 +50,23 @@ enum DemoSeed {
                 s.markers = [Marker(frame: Int64(8 * kSampleRate), label: "Verse"), Marker(frame: Int64(16 * kSampleRate), label: "Chorus")]
             }
             library.save(s)
+            if k == 0, s.separated { bassChart.save(id) }
         }
+    }
+
+    /// 120 BPM, a bit of everything the page can draw: long notes, ties, eighths, sixteenths, accidentals, rests.
+    static var bassChart: BassChart {
+        let bars: [[(Int, Int, Int)]] = [
+            [(0, 4, 36), (4, 2, 36), (6, 2, 40), (8, 4, 43), (12, 2, 40), (14, 2, 38)],
+            [(0, 6, 31), (6, 2, 31), (8, 2, 35), (10, 2, 38), (12, 4, 43)],
+            [(0, 3, 33), (3, 1, 33), (4, 4, 45), (8, 1, 33), (9, 1, 35), (10, 1, 36), (11, 1, 37), (12, 4, 38)],
+            [(0, 8, 29), (10, 2, 29), (12, 2, 36), (14, 4, 34)],
+            [(2, 2, 36), (4, 4, 48), (8, 2, 36), (10, 4, 43), (14, 2, 42)],
+            [(0, 16, 28)],
+        ]
+        var notes: [BassChart.Note] = []
+        for r in 0..<3 { for (b, bar) in bars.enumerated() { for n in bar { let o = (r * bars.count + b) * 16; notes.append(.init(start: o + n.0, end: o + n.0 + n.1, midi: n.2)) } } }
+        return BassChart(beats: (0..<72).map { Int64(Double($0) * 0.5 * kSampleRate) }, beatsPerBar: 4, phase: 0, notes: notes)
     }
 
     private static func writeStems(_ id: String) throws {
