@@ -10,7 +10,7 @@ targets:
     platform: iOS
     sources:
       - path: YourBeat
-      # demo songs, pre-split, fetched by CI from the demos-v1 release (not in git)
+      # demo songs, pre-split, fetched by CI (fetch-demos.sh; not in git)
       - path: Demos
         type: folder
         optional: true

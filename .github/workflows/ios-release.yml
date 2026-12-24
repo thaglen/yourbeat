@@ -20,7 +20,7 @@ on:
         description: Runner label
         default: macos-15-intel
 permissions:
-  contents: read
+  contents: write   # needed to open the draft release that holds the demo songs
 concurrency:
   group: ios-release
   cancel-in-progress: false
@@ -65,13 +65,10 @@ jobs:
           unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
-      - name: Fetch the demo songs (pre-split, from the demos-v1 release)
-        working-directory: ios
-        run: |
-          curl -sSL --retry 6 --retry-delay 10 --retry-all-errors -o demos.zip https://github.com/thaglen/yourbeat/releases/download/demos-v1/demos.zip
-          echo "c6e25c5ebb5ac686df322fd8d9b11a00c8a0d5317d587f1815ce8259c699321e  demos.zip" | shasum -a 256 -c -
-          unzip -q -o demos.zip -d Demos
-          ls -la Demos
+      - name: Fetch the demo songs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ios/fetch-demos.sh required
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
