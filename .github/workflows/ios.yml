@@ -119,10 +119,6 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
           echo "Simulator $UDID"
           xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
-<<<<<<< HEAD
-            CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|Test Case|crash|Fatal" test.log | head -80; tail -60 test.log; exit 1)
-          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|bass test|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
-=======
             ${{ matrix.only }} CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|crash|Fatal|Restarting" test.log | head -80; tail -60 test.log; exit 1)
       - name: Results
         if: always()
@@ -145,7 +141,6 @@ jobs:
               if th.get('triggered'): show(th['frames'])
           PY
           done
->>>>>>> app-store-prep
   screenshots:
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 75
