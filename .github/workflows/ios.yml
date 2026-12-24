@@ -125,31 +125,39 @@ jobs:
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
-      - name: Screenshots in the iPhone simulator
+      - name: Screenshots in the iPhone and iPad simulators
         working-directory: ios
+        # App Store sizes: the largest iPhone, and the 13-inch iPad (required because the app runs on iPad).
         run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if 'Pro Max' in x['name']))")
-          xcodebuild build -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > shots.log 2>&1 || (tail -40 shots.log; exit 1)
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl ui "$UDID" appearance dark
-          APP=$(find build/Build/Products -name "YourBeat.app" -maxdepth 3 | head -1)
-          xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 45
-          xcrun simctl io "$UDID" screenshot shots/1-library.png
-          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst; sleep 45
-          xcrun simctl io "$UDID" screenshot shots/2-song.png
-          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
-          for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result; do
-            xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst -YB${v%%:*}; sleep 30
-            xcrun simctl io "$UDID" screenshot "shots/${v##*:}.png"
-            xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
-          done
-          xcrun simctl ui "$UDID" appearance light
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 20
-          xcrun simctl io "$UDID" screenshot shots/3-library-light.png
+          pick() { xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if '$1' in x['name']))"; }
+          shoot() {  # simulator id, file name prefix
+            xcrun simctl boot "$1" || true
+            xcrun simctl bootstatus "$1" -b
+            xcrun simctl ui "$1" appearance dark
+            xcrun simctl status_bar "$1" override --time 9:41 --batteryState charged --batteryLevel 100 || true
+            xcrun simctl install "$1" "$APP"
+            snap() {  # simulator id, file, seconds to wait, launch arguments
+              local id="$1" file="$2" wait="$3"; shift 3
+              xcrun simctl launch "$id" app.yourbeat.YourBeat "$@"; sleep "$wait"
+              xcrun simctl io "$id" screenshot "shots/$file"
+              xcrun simctl terminate "$id" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
+            }
+            snap "$1" "$2"1-library.png 45 -YBDemo
+            snap "$1" "$2"2-song.png 45 -YBDemo -YBOpenFirst
+            for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result; do
+              snap "$1" "$2${v##*:}.png" 30 -YBDemo -YBOpenFirst "-YB${v%%:*}"
+            done
+            xcrun simctl ui "$1" appearance light
+            snap "$1" "$2"3-library-light.png 20 -YBDemo
+            xcrun simctl shutdown "$1" || true
+          }
+          PHONE=$(pick "Pro Max"); PAD=$(pick "iPad Pro 13")
+          xcodebuild build -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$PHONE" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > shots.log 2>&1 || (tail -40 shots.log; exit 1)
+          APP=$(find build/Build/Products -name "YourBeat.app" -maxdepth 3 | head -1)
+          shoot "$PHONE" ""
+          shoot "$PAD" "ipad-"
+          sips -g pixelWidth -g pixelHeight shots/*.png
       - name: Collect crash reports
         if: always()
         run: |

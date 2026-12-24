@@ -28,14 +28,14 @@ Then delete the `.p8` from Downloads. GitHub holds the only copy you need, and a
 ### 4. Create the app in App Store Connect
 **Apps** → **+** → **New App**:
 - Platforms: **iOS**
-- Name: **YourBeat** (must be unique on the App Store; if taken, try e.g. "YourBeat: Practice Any Song")
+- Name: **YourBeat: Practice Any Song** ("YourBeat" alone was taken). Created 2026-12-23, Apple ID 6851475953.
 - Primary language: English (U.S.)
 - Bundle ID: **app.yourbeat.YourBeat**. If it isn't in the list yet, run the release workflow once first: automatic signing registers it.
 - SKU: `yourbeat-ios`
 - User access: Full access
 
 ## Each release
-1. Raise `MARKETING_VERSION` in `ios/project.yml` when the version changes (e.g. `1.0.0` for the first App Store release). The build number is set by the workflow (100 + run number) and always goes up.
+1. Raise `MARKETING_VERSION` in `ios/project.yml` when the version changes (it starts at `1.0`, which must match the version on the App Store tab). The build number is set by the workflow (100 + run number) and always goes up.
 2. GitHub → **Actions** → **iOS release (App Store Connect)** → **Run workflow**.
 3. About 10–30 minutes after it finishes, the build appears under the app's **TestFlight** tab. Install it with the TestFlight app on your iPhone and check it.
 4. On the app's **App Store** tab, pick that build, fill in what's new, and **Add for Review**.
@@ -47,7 +47,7 @@ Then delete the `.p8` from Downloads. GitHub holds the only copy you need, and a
 | Privacy Policy URL | https://stubborngoat.dev/yourbeat/privacy |
 | Support URL | https://stubborngoat.dev/yourbeat/support |
 | Category | Music (secondary: Education) |
-| App Privacy | **Data Not Collected**. Songs, stems, lyrics and scores stay on the device; the only network request downloads the separation model. |
+| App Privacy | **Data Not Collected**. Songs, stems, lyrics and scores stay on the device; the only network requests download the separation and lyrics models. |
 | Age rating | Answer the questionnaire; nothing in the app itself is mature. Lyrics come from the user's own songs. |
 | Encryption | Already answered in the app (`ITSAppUsesNonExemptEncryption = NO`), so App Store Connect won't ask. |
 | Screenshots | 6.9" iPhone and 13" iPad are required. The `ios.yml` screenshot job makes iPhone ones from demo songs; the demo songs are invented, so no real artists appear. |
@@ -57,7 +57,8 @@ Then delete the `.p8` from Downloads. GitHub holds the only copy you need, and a
 
 ## Things App Review may notice
 - Game Center is not in the app yet. Add it once the developer account exists, and don't mention leaderboards with other players in the listing until it ships.
-- The separation model (285 MB) downloads on first use from this repository's `models-v1` release. That is data, not code, so it's allowed; say in the review notes that the first split downloads it and needs Wi-Fi.
+- Two models download on first use from this repository's releases: the separation model (about 250 MB, `models-v1`) and, only if the user writes lyrics with Whisper, the lyrics model (about 900 MB, `whisper-v1`). They are data, not code, so that's allowed; say in the review notes that they need Wi-Fi.
+- **Before the public release: replace or license the separation model.** The Demucs code is MIT, but its author says the trained weights are not covered by it and are "provided only for scientific purposes" (facebookresearch/demucs issue 327).
 - **Background audio** (`UIBackgroundModes: audio`) is used for playback. Reviewers check that audio keeps playing when the app is in the background.
 
 ## If the release workflow fails
