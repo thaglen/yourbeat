@@ -1,6 +1,7 @@
 name: iOS build
 on:
   push:
+    branches: ['**']   # not tags: the release workflow builds those
     paths: ['ios/**', '.github/workflows/ios.yml']
   workflow_dispatch:
     inputs:
