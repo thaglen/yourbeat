@@ -25,6 +25,10 @@ final class PlayerEngine: ObservableObject {
     private var startFrame: Int64 = 0
     private var leadFrames: Int64 = 0
     private var pausedFrame: Int64 = 0
+    /// Last position seen while playing. iOS stops the engine when the audio route or category changes
+    /// (starting the mic for game mode does it), and the nodes can't be asked where they were after that.
+    private var lastFrame: Int64 = 0
+    private var countInUsed: (beats: Int, bpm: Double, beatsPerBar: Int)?
     private var generation = 0
     private var gains: [Float] = []
     private var clickVolume: Float = 0
@@ -235,7 +239,8 @@ final class PlayerEngine: ObservableObject {
     }
 
     var currentFrame: Int64 {
-        guard isPlaying, let p = players.first, let nt = p.lastRenderTime, let pt = p.playerTime(forNodeTime: nt) else { return pausedFrame }
+        guard isPlaying else { return pausedFrame }
+        guard let p = players.first, let nt = p.lastRenderTime, let pt = p.playerTime(forNodeTime: nt) else { return lastFrame }
         let played = pt.sampleTime - leadFrames
         if played < 0 { return startFrame }
         var f = startFrame + played
@@ -243,7 +248,21 @@ final class PlayerEngine: ObservableObject {
             let first = lp.b - startFrame
             if played >= first { f = lp.a + (played - first) % (lp.b - lp.a) }
         }
-        return min(f, length)
+        lastFrame = min(f, length)
+        return lastFrame
+    }
+
+    /// Where the sound runs out: a compressed stem can be slightly shorter than the song.
+    private var playableEnd: Int64 { min(length, files.first?.length ?? length) }
+
+    /// A finished song starts again from the top.
+    nonisolated static func startPoint(_ frame: Int64, end: Int64) -> Int64 { frame >= end - 1 ? 0 : max(0, frame) }
+
+    /// Back to the start if the song has all but finished, so the next play begins at the top.
+    func rewindIfNearEnd(seconds: Double = 3) {
+        guard !isPlaying, loop == nil, pausedFrame >= playableEnd - Int64(seconds * kSampleRate) else { return }
+        pausedFrame = 0
+        updateNowPlaying()
     }
 
     var countingIn: Bool {
@@ -253,7 +272,7 @@ final class PlayerEngine: ObservableObject {
 
     func play(countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) {
         guard !players.isEmpty, !isPlaying else { return }
-        var from = pausedFrame >= length - 1 ? 0 : pausedFrame
+        var from = PlayerEngine.startPoint(pausedFrame, end: playableEnd)
         if let lp = loop, from < lp.a || from >= lp.b { from = lp.a }
         start(from: from, countIn: countIn)
     }
@@ -266,7 +285,11 @@ final class PlayerEngine: ObservableObject {
 
     func seek(to frame: Int64) {
         let f = min(max(0, frame), length)
-        if isPlaying { start(from: f, countIn: nil) } else { pausedFrame = f }
+        if isPlaying, f >= playableEnd - 1 {
+            // skipped to the very end: that's a finished song
+            pausedFrame = 0
+            stopNodes()
+        } else if isPlaying { start(from: f, countIn: nil) } else { pausedFrame = f }
         updateNowPlaying()
     }
 
@@ -281,7 +304,9 @@ final class PlayerEngine: ObservableObject {
         isPlaying = false
     }
 
-    private func start(from: Int64, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) {
+    private func start(from requested: Int64, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) {
+        // never start at the end: nothing would be scheduled, so it would sit there "playing" silence
+        let from = PlayerEngine.startPoint(requested, end: playableEnd)
         stopNodes()
         PlayerEngine.activateSession()
         if !engine.isRunning {
@@ -291,6 +316,8 @@ final class PlayerEngine: ObservableObject {
         generation += 1
         let gen = generation
         startFrame = from
+        lastFrame = from
+        countInUsed = countIn
         leadFrames = 0
 
         if let c = countIn, c.beats > 0, c.bpm > 0 {
@@ -324,7 +351,7 @@ final class PlayerEngine: ObservableObject {
                     guard isRef else { return }
                     Task { @MainActor in
                         guard let self, self.generation == gen else { return }
-                        self.pausedFrame = self.length
+                        self.pausedFrame = 0  // finished: ready to play again from the top
                         self.stopNodes()
                     }
                 }
@@ -349,12 +376,14 @@ final class PlayerEngine: ObservableObject {
         return buf
     }
 
-    private func handleConfigChange() {
-        // route change (headphones etc.): restart from where we were
+    func handleConfigChange() {
+        // route change (headphones, or the mic opening for game mode): restart from where we were,
+        // with the count-in again if the song itself hadn't started yet
         let wasPlaying = isPlaying
         let pos = currentFrame
+        let countIn = leadFrames > 0 && pos == startFrame ? countInUsed : nil
         stopNodes()
         pausedFrame = pos
-        if wasPlaying { start(from: pos, countIn: nil) }
+        if wasPlaying { start(from: pos, countIn: countIn) }
     }
 }

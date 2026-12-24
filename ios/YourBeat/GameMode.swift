@@ -174,6 +174,7 @@ final class GameController: ObservableObject {
         timer?.invalidate(); timer = nil
         let endSec = PlayerEngine.nowSec
         player?.pause()
+        player?.rewindIfNearEnd()
         let rec = mic.stop()
         self.mic = nil
         PlayerEngine.gameListening = false

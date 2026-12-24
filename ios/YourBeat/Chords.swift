@@ -178,15 +178,20 @@ struct ChordLane: View {
     }
 }
 
-/// The whole chord chart: tap a chord to jump there.
+/// The whole chord chart: tap a chord to jump there. Long, so it starts folded away and
+/// remembers when you open it. The chords playing now are always under the waveform.
 struct ChordsCard: View {
     let song: Song
     let finding: Bool
     var onFind: () -> Void
     var onSeek: (Int64) -> Void
+    @AppStorage("chordsOpen") private var open = false
+
+    private var hasChart: Bool { !finding && !(song.chords ?? []).isEmpty }
 
     var body: some View {
-        Card(title: "Chords") {
+        // only the chart folds: "Find chords" and its progress are short and stay in view
+        Card(title: "Chords", open: hasChart ? $open : nil) {
             if finding {
                 HStack { ProgressView(); Text("Listening to the guitar, piano and bass for chords…").font(.footnote) }
             } else if let ch = song.chords, !ch.isEmpty {

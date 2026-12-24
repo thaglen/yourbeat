@@ -45,6 +45,8 @@ extension UTType {
 
 struct Card<Content: View>: View {
     var title: String
+    /// Give this to make the card fold away: tapping its title shows or hides the content.
+    var open: Binding<Bool>? = nil
     @ViewBuilder var content: Content
 
     /// Each card gets an icon and one of the logo's stem colours.
@@ -59,18 +61,36 @@ struct Card<Content: View>: View {
     var body: some View {
         let st = Card.style[title] ?? ("circle.fill", 0x7d8896)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: st.0).font(.caption.weight(.bold)).foregroundStyle(Color(hex: st.1))
-                    .frame(width: 24, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: st.1).opacity(0.16)))
-                Text(title).font(.subheadline.weight(.bold))
+            if let open {
+                Button { withAnimation(.easeInOut(duration: 0.2)) { open.wrappedValue.toggle() } } label: {
+                    HStack {
+                        header(st)
+                        Spacer()
+                        Image(systemName: "chevron.down").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(open.wrappedValue ? 180 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(open.wrappedValue ? "Expanded" : "Collapsed")
+            } else {
+                header(st)
             }
-            content
+            if open?.wrappedValue ?? true { content }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 18).fill(Color.panel))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.panelEdge, lineWidth: 1))
+    }
+
+    private func header(_ st: (String, UInt32)) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: st.0).font(.caption.weight(.bold)).foregroundStyle(Color(hex: st.1))
+                .frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: st.1).opacity(0.16)))
+            Text(title).font(.subheadline.weight(.bold))
+        }
     }
 }
 
