@@ -26,7 +26,7 @@ struct SongView: View {
     @State private var findingChords = false
     @State private var stage: StageMode?
 
-    enum StageMode: String, Identifiable { case karaoke, beat, bass; var id: String { rawValue } }
+    enum StageMode: String, Identifiable { case karaoke, beat, bass, guitar, drums; var id: String { rawValue } }
 
     var body: some View {
         Group {
@@ -101,8 +101,8 @@ struct SongView: View {
                     KaraokeView(song: song, player: player, onSave: saveLyrics, setVocals: setVocals)
                 case .beat:
                     BeatModeView(song: song, player: player, toggleClick: toggleClick)
-                case .bass:
-                    BassSheetView(song: song, player: player)
+                case .bass, .guitar, .drums:
+                    ScoreSheetView(song: song, part: ScorePart(rawValue: mode.rawValue) ?? .bass, player: player)
                 }
             }
         }
@@ -120,9 +120,9 @@ struct SongView: View {
         song = s
         loadTracks(s, at: 0)
         if s.bpm == nil { detectTempo() }  // songs imported before automatic tempo detection
-        if DemoSeed.enabled && (DemoSeed.karaoke || DemoSeed.beat || DemoSeed.bass) {
+        if DemoSeed.enabled && (DemoSeed.karaoke || DemoSeed.beat || DemoSeed.score != nil) {
             player.seek(to: Int64((DemoSeed.karaoke ? 4.4 : 8.3) * kSampleRate))
-            stage = DemoSeed.karaoke ? .karaoke : DemoSeed.beat ? .beat : .bass
+            stage = DemoSeed.karaoke ? .karaoke : DemoSeed.beat ? .beat : StageMode(rawValue: DemoSeed.score?.rawValue ?? "")
         }
     }
 
@@ -221,7 +221,7 @@ struct SongView: View {
         .padding(.top, 6)
     }
 
-    /// Full-screen views: karaoke lyrics and the visual beat.
+    /// Full-screen views: karaoke lyrics, the visual beat, and each written part.
     private func stageButtons(_ s: Song) -> some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
@@ -229,7 +229,15 @@ struct SongView: View {
                 stageButton("Beat mode", icon: "metronome.fill", color: 0xfeca57) { stage = .beat }
             }
             if s.separated && !splitting {
-                stageButton("Bass tab and sheet music", icon: "music.quarternote.3", color: Stem.bass.colorHex) { stage = .bass }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Tab and sheet music").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        ForEach(ScorePart.allCases) { part in
+                            stageButton(part.name, icon: "music.quarternote.3", color: part.stem.colorHex) { stage = StageMode(rawValue: part.rawValue) }
+                                .accessibilityLabel("\(part.name) tab and sheet music")
+                        }
+                    }
+                }
             }
         }
     }
@@ -238,7 +246,7 @@ struct SongView: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                Text(title).font(.subheadline.bold())
+                Text(title).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
                 Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2)
             }
             .frame(maxWidth: .infinity).frame(height: 40)
@@ -347,7 +355,7 @@ struct SongView: View {
                     }
                     if let cur = song {
                         try? FileManager.default.removeItem(at: Paths.click(cur.id))
-                        try? FileManager.default.removeItem(at: BassChart.url(cur.id))  // new stems, new bass part
+                        ScoreGrid.clear(cur.id)  // new stems, new written parts
                         loadTracks(cur, at: 0)
                     }
                     alert = "Split into 6 stems in \(Separator.eta(r.seconds))." + ((song?.lyrics ?? "").isEmpty ? " YourBeat is now writing the lyrics from the vocals." : "")

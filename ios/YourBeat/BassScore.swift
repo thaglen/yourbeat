@@ -1,117 +1,11 @@
 import Accelerate
 import Foundation
 
-/// The bass part written down: which notes, on which sixteenth of which beat. Found from the bass stem on the iPhone.
-struct BassChart: Codable, Equatable {
-    static let currentVersion = 1
-
-    struct Note: Codable, Equatable {
-        var start: Int      // sixteenths from the first tracked beat
-        var end: Int
-        var midi: Int       // as it sounds (low E = 28)
-    }
-
-    var version = BassChart.currentVersion
-    /// Frame of every beat. Tracked from the playing, so it follows a band that speeds up or slows down.
-    var beats: [Int64]
-    var beatsPerBar: Int
-    /// Which beat (0..<beatsPerBar) is the first "beat 1".
-    var phase: Int
-    var notes: [Note]
-
-    /// Position in beats (fractional) of a frame of the song. Carries on past both ends at the nearest tempo.
-    func position(of frame: Int64) -> Double { BeatGrid.position(Double(frame), in: beats.map(Double.init)) }
-
-    /// Frame of a position in beats.
-    func frame(at position: Double) -> Int64 {
-        guard beats.count > 1 else { return beats.first ?? 0 }
-        let i = min(max(Int(position.rounded(.down)), 0), beats.count - 2)
-        let a = Double(beats[i]), b = Double(beats[i + 1])
-        return Int64(a + (position - Double(i)) * (b - a))
-    }
-
-    // MARK: saved next to the stems
-
-    static func url(_ songId: String) -> URL { Paths.dir(songId).appendingPathComponent("bass.json") }
-
-    static func load(_ songId: String) -> BassChart? {
-        guard let d = try? Data(contentsOf: url(songId)), let c = try? JSONDecoder().decode(BassChart.self, from: d),
-              c.version == currentVersion, c.beats.count > 1 else { return nil }
-        return c
-    }
-
-    func save(_ songId: String) { if let d = try? JSONEncoder().encode(self) { try? d.write(to: BassChart.url(songId), options: .atomic) } }
-}
-
-/// Finds beats, then notes, then puts the notes on the beats.
-enum BassTranscriber {
-    /// nil when there's no steady beat or no bass to write down.
-    static func chart(songId: String, length: Int64, bpm: Double, beatsPerBar: Int, beatOne: Int64?) throws -> BassChart? {
-        let bass = try GameScorer.readMono([Paths.stem(songId, Stem.bass.rawValue)], from: 0, count: length)
-        let notes = BassPitch.notes(bass)
-        guard notes.count > 3 else { return nil }
-        // the drums carry the beat; where they rest, follow the guitar and bass
-        let drums = try GameScorer.readMono([Paths.stem(songId, Stem.drums.rawValue)], from: 0, count: length)
-        var others = try GameScorer.readMono([Paths.stem(songId, Stem.guitar.rawValue)], from: 0, count: length)
-        others = vDSP.add(others, bass)
-        let beats = BeatGrid.track(drums: drums, others: others, bpm: bpm)
-        return quantize(notes, beats: beats, beatsPerBar: beatsPerBar, beatOne: beatOne)
-    }
-
-    /// Notes onto sixteenths. `beatOne` is a frame you marked as beat 1; without it, bar lines go where the bass changes note most.
-    static func quantize(_ notes: [BassPitch.Note], beats: [Double], beatsPerBar: Int, beatOne: Int64?) -> BassChart? {
-        guard beats.count > 1, !notes.isEmpty else { return nil }
-        let bpb = max(1, beatsPerBar)
-        let pos = notes.map { BeatGrid.position($0.start * kSampleRate, in: beats) }
-        // bass lines sit a little behind the drums, by feel and because low notes take time to build: find that lag and remove it
-        var re = 0.0, im = 0.0
-        for p in pos { re += cos(4 * .pi * p); im += sin(4 * .pi * p) }
-        let steady = (re * re + im * im).squareRoot() / Double(pos.count)
-        let lag = steady > 0.2 ? min(0.2, max(-0.2, atan2(im, re) / (4 * .pi))) : 0
-
-        /// Nearest sixteenth, leaning towards beats and eighths, which are far more common.
-        func snap(_ p: Double) -> Int {
-            let v = (p - lag) * 4, lo = Int(v.rounded(.down))
-            func cost(_ q: Int) -> Double { abs(v - Double(q)) + (q & 1 != 0 ? 0.35 : q & 2 != 0 ? 0.08 : 0) }
-            return cost(lo) <= cost(lo + 1) ? lo : lo + 1
-        }
-        var out: [BassChart.Note] = []
-        var held: [Double] = []
-        for (k, n) in notes.enumerated() {
-            let q = snap(pos[k])
-            let e = max(q + 1, Int(((BeatGrid.position((n.start + n.length) * kSampleRate, in: beats) - lag) * 4).rounded()))
-            if let l = out.last, l.start >= q {
-                // two notes on one sixteenth: keep the longer
-                if held[held.count - 1] < n.length { out[out.count - 1].midi = n.midi; out[out.count - 1].end = max(l.start + 1, e); held[held.count - 1] = n.length }
-                continue
-            }
-            if let l = out.last, l.end > q || q - l.end <= 1 { out[out.count - 1].end = q }  // no overlaps, no tiny gaps
-            out.append(.init(start: q, end: e, midi: n.midi)); held.append(n.length)
-        }
-
-        var phase = 0
-        if let beatOne {
-            phase = mod(Int(BeatGrid.position(Double(beatOne), in: beats).rounded()), bpb)
-        } else {
-            var votes = [Double](repeating: 0, count: bpb)
-            var prev = -1
-            for n in out {
-                if n.midi % 12 != prev, n.start % 4 == 0 { votes[mod(n.start / 4, bpb)] += 1 + min(1, Double(n.end - n.start) / 8) }
-                prev = n.midi % 12
-            }
-            phase = votes.indices.max { votes[$0] < votes[$1] } ?? 0
-        }
-        return BassChart(beats: beats.map { Int64($0) }, beatsPerBar: bpb, phase: phase, notes: out)
-    }
-
-    static func mod(_ a: Int, _ n: Int) -> Int { ((a % n) + n) % n }
-}
-
 // MARK: - notes
 
 /// Follows the pitch of a one-note-at-a-time part: YIN at 5.5 kHz, with a Viterbi pass so it doesn't jump octaves.
 enum BassPitch {
-    struct Note: Equatable { var start: Double; var length: Double; var midi: Int }  // seconds
+    typealias Note = PlayedNote
 
     static let down = 8, hop = 64, window = 512, low = 23, high = 67   // B0 to G4
     static var rate: Double { kSampleRate / Double(down) }
@@ -410,18 +304,19 @@ enum BassFingering {
 struct ScoreItem: Equatable {
     var at: Int              // sixteenths from the bar line
     var length: Int
-    var note: Int?           // index into the chart's notes, nil for a rest
+    var note: Int?           // index into the notes, nil for a rest
     var tiedFromPrevious = false
     var tiedToNext = false
 }
 
-enum BassNotation {
-    /// Bars of symbols. Long notes are split and tied at bar lines and where a reader needs to see the beat.
-    static func bars(_ chart: BassChart) -> (first: Int, bars: [[ScoreItem]]) {
-        let per = chart.beatsPerBar * 4, origin = chart.phase * 4
-        guard let lastNote = chart.notes.last else { return (0, []) }
+enum ScoreNotation {
+    /// Bars of symbols for notes that follow one another. Long notes are split and tied at bar lines and where a reader
+    /// needs to see the beat.
+    static func bars(_ notes: [(start: Int, end: Int)], beatsPerBar: Int, phase: Int) -> (first: Int, bars: [[ScoreItem]]) {
+        let per = beatsPerBar * 4, origin = phase * 4
+        guard let lastNote = notes.last else { return (0, []) }
         func bar(_ q: Int) -> Int { Int((Double(q - origin) / Double(per)).rounded(.down)) }
-        let first = min(0, bar(chart.notes[0].start)), last = max(first, bar(lastNote.end - 1))
+        let first = min(0, bar(notes[0].start)), last = max(first, bar(lastNote.end - 1))
         var out = [[ScoreItem]](repeating: [], count: last - first + 1)
         var cursor = first * per + origin
         func add(from: Int, to: Int, note: Int?) {
@@ -433,7 +328,7 @@ enum BassNotation {
                 q += len
             }
         }
-        for (k, n) in chart.notes.enumerated() {
+        for (k, n) in notes.enumerated() {
             add(from: cursor, to: n.start, note: nil)
             add(from: max(cursor, n.start), to: n.end, note: k)
             cursor = max(cursor, n.end)
@@ -456,12 +351,12 @@ enum BassNotation {
     /// Sharps (+) or flats (-) in the key that fits the notes best.
     static func keySignature(_ notes: [(midi: Int, length: Int)]) -> Int {
         var w = [Double](repeating: 0, count: 12)
-        for n in notes { w[BassTranscriber.mod(n.midi, 12)] += Double(min(n.length, 8)) }
+        for n in notes { w[ScoreFinder.mod(n.midi, 12)] += Double(min(n.length, 8)) }
         let scale: Set<Int> = [0, 2, 4, 5, 7, 9, 11]
         func fit(_ s: Int) -> Double {
-            let tonic = BassTranscriber.mod(s * 7, 12)
+            let tonic = ScoreFinder.mod(s * 7, 12)
             var v = 0.0
-            for pc in 0..<12 where scale.contains(BassTranscriber.mod(pc - tonic, 12)) { v += w[pc] }
+            for pc in 0..<12 where scale.contains(ScoreFinder.mod(pc - tonic, 12)) { v += w[pc] }
             // the home chord, major or its relative minor, separates keys that share the notes used
             v += 0.1 * (w[tonic] + w[(tonic + 9) % 12])
             return v - 0.001 * Double(abs(s))
@@ -471,7 +366,7 @@ enum BassNotation {
 
     /// Letter (C = 0 … B = 6), accidental and octave for a pitch, spelled the way the key would.
     static func spell(_ midi: Int, key: Int) -> (letter: Int, accidental: Int, octave: Int) {
-        let pc = BassTranscriber.mod(midi, 12), octave = (midi - pc) / 12 - 1
+        let pc = ScoreFinder.mod(midi, 12), octave = (midi - pc) / 12 - 1
         let naturals = [0, 2, 4, 5, 7, 9, 11]
         if let l = naturals.firstIndex(of: pc) { return (l, 0, octave) }
         if key >= 0 { return (naturals.firstIndex(of: pc - 1)!, 1, octave) }

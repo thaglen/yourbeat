@@ -56,6 +56,23 @@ enum BundledDemos {
         }
         UserDefaults.standard.set(Array(seen).sorted(), forKey: seenKey)
         if !added.isEmpty { analyse(added, library) }
+        // tempo detection got better: listen again to demos added before that (a tempo you set yourself stays)
+        let old = UserDefaults.standard.integer(forKey: tempoKey) < tempoVersion ? library.songs.filter { $0.isBundledDemo && $0.bpmSource == "drums" && !added.contains($0.id) }.map(\.id) : []
+        UserDefaults.standard.set(tempoVersion, forKey: tempoKey)
+        if !old.isEmpty { refreshTempo(old, library) }
+    }
+
+    private static let tempoKey = "demoTempoVersion", tempoVersion = 2
+
+    @MainActor private static func refreshTempo(_ ids: [String], _ library: Library) {
+        Task {
+            for id in ids {
+                let t = await Task.detached(priority: .utility) { TempoDetector.estimate(Paths.stem(id, Stem.drums.rawValue)) }.value
+                guard let t, let s = library.song(id), s.bpmSource == "drums", let bpm = s.bpm, abs(bpm - t.bpm) > bpm * 0.02 else { continue }
+                try? FileManager.default.removeItem(at: Paths.click(id))
+                library.edit(id) { $0.bpm = t.bpm; $0.beatOffset = t.offset }
+            }
+        }
     }
 
     /// Tempo from the drum stem, then chords, for each new demo. A song opened in the meantime finds its own tempo.

@@ -24,7 +24,9 @@ final class PlayerEngine: ObservableObject {
     private(set) var length: Int64 = 0
     private var startFrame: Int64 = 0
     private var leadFrames: Int64 = 0
-    private var pausedFrame: Int64 = 0
+    /// Where the song is while paused. Published because screens stop redrawing when nothing plays: without it, going
+    /// back to the start (or anywhere else) while paused left the old place on screen until you pressed play.
+    @Published private var pausedFrame: Int64 = 0
     /// Last position seen while playing. iOS stops the engine when the audio route or category changes
     /// (starting the mic for game mode does it), and the nodes can't be asked where they were after that.
     private var lastFrame: Int64 = 0

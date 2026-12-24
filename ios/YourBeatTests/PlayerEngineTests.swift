@@ -1,5 +1,6 @@
 import XCTest
 import AVFoundation
+import SwiftUI
 @testable import YourBeat
 
 /// Playing a song again after it has finished.
@@ -91,6 +92,37 @@ final class PlayerEngineTests: XCTestCase {
         p.seek(to: 1000)
         p.rewindIfNearEnd(seconds: 1)
         XCTAssertEqual(p.currentFrame, 1000)
+    }
+
+    /// Back to the start while paused: the screen has to show it, although nothing is playing to keep it redrawing.
+    func testSeekingWhilePausedRedrawsTheScreen() async throws {
+        final class Seen { var frames: [Int64] = [] }
+        struct Screen: View {
+            @ObservedObject var player: PlayerEngine
+            let seen: Seen
+            var body: some View {
+                TimelineView(.animation(paused: !player.isPlaying)) { _ in
+                    let _ = seen.frames.append(player.currentFrame)
+                    Text("\(player.currentFrame)")
+                }
+            }
+        }
+        let p = PlayerEngine(), seen = Seen()
+        p.load(trackURLs: [url], clickURL: nil, length: length, startAt: length / 2)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: Screen(player: p, seen: seen))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func shows(_ f: Int64) async throws -> Bool {
+            for _ in 0..<50 where seen.frames.last != f { try await Task.sleep(nanoseconds: 100_000_000) }
+            return seen.frames.last == f
+        }
+        let before = try await shows(length / 2)
+        XCTAssertTrue(before)
+        p.seek(to: 0)
+        let after = try await shows(0)
+        XCTAssertTrue(after)
     }
 
     func testFinishedSongGoesBackToTheStart() async throws {

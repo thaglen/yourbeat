@@ -340,17 +340,57 @@ struct BeatTracker {
         }
         func acAt(_ l: Double) -> Double { let i = Int(l), f = l - Double(i); return ac[i] * (1 - f) + ac[i + 1] * f }
         // strongest period between 60 and 200 BPM, gently preferring tempos near 105 BPM
-        var lag = 60.0, bestScore = -Double.infinity
+        var lag = 60.0, bestScore = -Double.infinity, relative: Double?
         for l10 in 300...1000 {
             let l = Double(l10) / 10
             let pref = exp(-0.5 * pow(log2(6000 / l / 105) / 0.6, 2))
             let s = acAt(l) * pref
             if s > bestScore { bestScore = s; lag = l }
         }
+        // A syncopated groove can repeat most strongly every three eighths (or three quarters) and pass for a slower or faster
+        // beat. The real beat splits into sixteenths that the other hits land on, so a relative wins if it does that far better.
+        let current = BeatTracker.alignment(env, lag: lag)
+        var bestAlignment = current * 2
+        for r in [3.0 / 4, 4.0 / 3, 2.0 / 3, 3.0 / 2] {
+            var l = 0.0, s = -Double.infinity
+            for d in -8...8 {
+                let q = lag * r * (1 + Double(d) * 0.0025)
+                guard q >= 30, q <= 100 else { continue }
+                let v = acAt(q) * exp(-0.5 * pow(log2(6000 / q / 105) / 0.6, 2))
+                if v > s { s = v; l = q }
+            }
+            guard l > 0, s >= bestScore * 0.6 else { continue }
+            let a = BeatTracker.alignment(env, lag: l)
+            if a > bestAlignment { bestAlignment = a; relative = l }
+        }
+        lag = relative ?? lag
         // fine-tune: the beat grid (period and phase) that lines up best with the onsets across the whole song
         let (refined, phase) = BeatTracker.fit(env, around: lag)
         let bpm = (6000 / refined * 100).rounded() / 100
         return (bpm, Int64(phase * Double(BeatTracker.hop)) + Int64(BeatTracker.N / 2))
+    }
+
+    /// The share of the onsets (0 to 1) that repeat every sixteenth of a beat this long, over 8-second stretches.
+    static func alignment(_ env: [Float], lag: Double) -> Double {
+        var sum = 0.0, count = 0
+        for a in stride(from: 0, through: env.count - 800, by: 400) {
+            var energy = 0.0, top = 0.0
+            for i in a..<(a + 800) { energy += Double(env[i]) }
+            guard energy > 0 else { continue }
+            for d in -6...6 {
+                let w = 8 * Double.pi / (lag * (1 + Double(d) * 0.0025))
+                let c = cos(w), s = sin(w)
+                var x = 1.0, y = 0.0, re = 0.0, im = 0.0
+                for i in a..<(a + 800) {
+                    let e = Double(env[i])
+                    re += e * x; im += e * y
+                    (x, y) = (x * c - y * s, x * s + y * c)
+                }
+                top = max(top, (re * re + im * im).squareRoot())
+            }
+            sum += top / energy; count += 1
+        }
+        return count > 0 ? sum / Double(count) : 0
     }
 
     /// Best period (frames) within ±1.5 % of `lag`, and its phase, by the mean onset strength on the grid.

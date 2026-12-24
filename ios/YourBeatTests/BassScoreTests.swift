@@ -61,12 +61,11 @@ final class BassScoreTests: XCTestCase {
             let t = 1 + Double(bar) * 2 + 0.04, root = [33, 29, 36, 31][bar % 4]
             notes += [.init(start: t, length: 0.9, midi: root), .init(start: t + 1, length: 0.2, midi: root), .init(start: t + 1.25, length: 0.7, midi: root)]
         }
-        let c = try XCTUnwrap(BassTranscriber.quantize(notes, beats: beats, beatsPerBar: 4, beatOne: nil))
-        XCTAssertEqual(c.phase, 2)
-        XCTAssertEqual(c.notes.prefix(3).map(\.start), [8, 16, 18])
-        XCTAssertEqual(c.notes.map(\.midi), notes.map(\.midi))
-        let marked = try XCTUnwrap(BassTranscriber.quantize(notes, beats: beats, beatsPerBar: 4, beatOne: Int64(1.5 * kSampleRate)))
-        XCTAssertEqual(marked.phase, 3)
+        let q = Quantizer.melody(notes, beats: beats)
+        XCTAssertEqual(Quantizer.firstBeat(bass: q, drums: [], beatsPerBar: 4), 2)
+        XCTAssertEqual(q.prefix(3).map(\.start), [8, 16, 18])
+        XCTAssertEqual(q.map(\.midi), notes.map(\.midi))
+        let c = ScoreGrid(bpm: 120, beats: beats.map { Int64($0) }, beatsPerBar: 4, phase: 2)
         // positions and frames are each other's inverse
         XCTAssertEqual(c.position(of: c.frame(at: 10.25)), 10.25, accuracy: 0.001)
         XCTAssertEqual(c.position(of: c.frame(at: -1.5)), -1.5, accuracy: 0.001)
@@ -76,9 +75,9 @@ final class BassScoreTests: XCTestCase {
         var rng = SystemRandomNumberGenerator()
         for bpb in [3, 4, 5] {
             for phase in 0..<bpb {
-                var notes: [BassChart.Note] = [], q = Int.random(in: 0...9, using: &rng)
-                for _ in 0..<80 { let e = q + Int.random(in: 1...23, using: &rng); notes.append(.init(start: q, end: e, midi: 33)); q = e + [0, 0, 2, 5].randomElement(using: &rng)! }
-                let r = BassNotation.bars(BassChart(beats: [0, 22050], beatsPerBar: bpb, phase: phase, notes: notes))
+                var notes: [(start: Int, end: Int)] = [], q = Int.random(in: 0...9, using: &rng)
+                for _ in 0..<80 { let e = q + Int.random(in: 1...23, using: &rng); notes.append((q, e)); q = e + [0, 0, 2, 5].randomElement(using: &rng)! }
+                let r = ScoreNotation.bars(notes, beatsPerBar: bpb, phase: phase)
                 for bar in r.bars {
                     XCTAssertEqual(bar.map(\.length).reduce(0, +), bpb * 4)
                     var at = 0
@@ -105,13 +104,13 @@ final class BassScoreTests: XCTestCase {
 
     func testKeysAndSpelling() {
         let scale = [0, 2, 4, 5, 7, 9, 11, 0, 7]
-        XCTAssertEqual(BassNotation.keySignature(scale.map { (midi: 36 + $0, length: 4) }), 0)
-        XCTAssertEqual(BassNotation.keySignature(scale.map { (midi: 31 + $0, length: 4) }), 1)   // G
-        XCTAssertEqual(BassNotation.keySignature(scale.map { (midi: 39 + $0, length: 4) }), -3)  // E flat
-        XCTAssertTrue(BassNotation.spell(28, key: 0) == (2, 0, 1))
-        XCTAssertTrue(BassNotation.spell(30, key: 2) == (3, 1, 1))   // F sharp
-        XCTAssertTrue(BassNotation.spell(34, key: -2) == (6, -1, 1)) // B flat
-        XCTAssertEqual(BassNotation.signatureLetters(2), [3, 0])
-        XCTAssertEqual(BassNotation.signatureLetters(-2), [6, 2])
+        XCTAssertEqual(ScoreNotation.keySignature(scale.map { (midi: 36 + $0, length: 4) }), 0)
+        XCTAssertEqual(ScoreNotation.keySignature(scale.map { (midi: 31 + $0, length: 4) }), 1)   // G
+        XCTAssertEqual(ScoreNotation.keySignature(scale.map { (midi: 39 + $0, length: 4) }), -3)  // E flat
+        XCTAssertTrue(ScoreNotation.spell(28, key: 0) == (2, 0, 1))
+        XCTAssertTrue(ScoreNotation.spell(30, key: 2) == (3, 1, 1))   // F sharp
+        XCTAssertTrue(ScoreNotation.spell(34, key: -2) == (6, -1, 1)) // B flat
+        XCTAssertEqual(ScoreNotation.signatureLetters(2), [3, 0])
+        XCTAssertEqual(ScoreNotation.signatureLetters(-2), [6, 2])
     }
 }

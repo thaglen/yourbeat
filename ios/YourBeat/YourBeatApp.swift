@@ -716,6 +716,9 @@ struct SettingsView: View {
                     Text("The demo songs are used under Creative Commons licenses. Thank you to the artists.")
                 }
             }
+            Section("Open source") {
+                NavigationLink("Guitar notes: Basic Pitch by Spotify") { LicenseView(file: "BasicPitch-LICENSE", title: "Basic Pitch") }
+            }
             Section { } footer: {
                 Text(AppVersion.text).font(.footnote.monospacedDigit()).frame(maxWidth: .infinity)
             }
@@ -723,6 +726,20 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(StageBackground())
         .navigationTitle("Settings")
+    }
+}
+
+/// The licence text of something YourBeat is built with.
+struct LicenseView: View {
+    let file: String
+    let title: String
+    var body: some View {
+        ScrollView {
+            Text(Bundle.main.url(forResource: file, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "")
+                .font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

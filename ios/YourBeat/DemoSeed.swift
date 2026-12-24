@@ -8,8 +8,8 @@ enum DemoSeed {
 
     static var karaoke: Bool { ProcessInfo.processInfo.arguments.contains("-YBKaraoke") }
     static var beat: Bool { ProcessInfo.processInfo.arguments.contains("-YBBeat") }
-    /// -YBBass opens a made-up bass part as tab and sheet music.
-    static var bass: Bool { ProcessInfo.processInfo.arguments.contains("-YBBass") }
+    /// -YBBass, -YBGuitar and -YBDrums open a made-up part as tab and sheet music.
+    static var score: ScorePart? { ScorePart.allCases.first { ProcessInfo.processInfo.arguments.contains("-YB\($0.name)") } }
 
     /// -YBResult shows a made-up game result with records, for screenshots.
     static var result: GameResult? {
@@ -50,23 +50,55 @@ enum DemoSeed {
                 s.markers = [Marker(frame: Int64(8 * kSampleRate), label: "Verse"), Marker(frame: Int64(16 * kSampleRate), label: "Chorus")]
             }
             library.save(s)
-            if k == 0, s.separated { bassChart.save(id) }
+            if k == 0, s.separated {
+                scoreGrid.save(id)
+                for p in ScorePart.allCases { chart(p).save(id, p) }
+            }
         }
     }
 
-    /// 120 BPM, a bit of everything the page can draw: long notes, ties, eighths, sixteenths, accidentals, rests.
-    static var bassChart: BassChart {
-        let bars: [[(Int, Int, Int)]] = [
-            [(0, 4, 36), (4, 2, 36), (6, 2, 40), (8, 4, 43), (12, 2, 40), (14, 2, 38)],
-            [(0, 6, 31), (6, 2, 31), (8, 2, 35), (10, 2, 38), (12, 4, 43)],
-            [(0, 3, 33), (3, 1, 33), (4, 4, 45), (8, 1, 33), (9, 1, 35), (10, 1, 36), (11, 1, 37), (12, 4, 38)],
-            [(0, 8, 29), (10, 2, 29), (12, 2, 36), (14, 4, 34)],
-            [(2, 2, 36), (4, 4, 48), (8, 2, 36), (10, 4, 43), (14, 2, 42)],
-            [(0, 16, 28)],
-        ]
-        var notes: [BassChart.Note] = []
-        for r in 0..<3 { for (b, bar) in bars.enumerated() { for n in bar { let o = (r * bars.count + b) * 16; notes.append(.init(start: o + n.0, end: o + n.0 + n.1, midi: n.2)) } } }
-        return BassChart(beats: (0..<72).map { Int64(Double($0) * 0.5 * kSampleRate) }, beatsPerBar: 4, phase: 0, notes: notes)
+    static let scoreGrid = ScoreGrid(id: "demo", bpm: 120, beats: (0..<72).map { Int64(Double($0) * 0.5 * kSampleRate) }, beatsPerBar: 4, phase: 0)
+
+    /// A bit of everything the page can draw: long notes, ties, eighths, sixteenths, chords, accidentals, rests.
+    static func chart(_ part: ScorePart) -> ScoreChart {
+        let bars: [[(Int, Int, [Int])]]  // start and length in sixteenths, notes
+        switch part {
+        case .bass:
+            bars = [
+                [(0, 4, [36]), (4, 2, [36]), (6, 2, [40]), (8, 4, [43]), (12, 2, [40]), (14, 2, [38])],
+                [(0, 6, [31]), (6, 2, [31]), (8, 2, [35]), (10, 2, [38]), (12, 4, [43])],
+                [(0, 3, [33]), (3, 1, [33]), (4, 4, [45]), (8, 1, [33]), (9, 1, [35]), (10, 1, [36]), (11, 1, [37]), (12, 4, [38])],
+                [(0, 8, [29]), (10, 2, [29]), (12, 2, [36]), (14, 4, [34])],
+                [(2, 2, [36]), (4, 4, [48]), (8, 2, [36]), (10, 4, [43]), (14, 2, [42])],
+                [(0, 16, [28])],
+            ]
+        case .guitar:
+            let c = [48, 52, 55, 60, 64], g = [43, 47, 50, 55, 59, 67], am = [45, 52, 57, 60, 64], f = [41, 48, 53, 57, 60, 65]
+            bars = [
+                [(0, 4, c), (4, 2, [48]), (6, 2, [52]), (8, 2, [55]), (10, 2, [60]), (12, 4, [55, 64])],
+                [(0, 6, g), (6, 2, g), (8, 4, [55, 59]), (12, 2, [57, 60]), (14, 2, [59, 62])],
+                [(0, 2, am), (2, 2, [57]), (4, 2, [60]), (6, 2, [64]), (8, 1, [69]), (9, 1, [67]), (10, 1, [66]), (11, 1, [64]), (12, 4, [60, 64])],
+                [(0, 8, f), (10, 2, [53]), (12, 2, [57]), (14, 4, [58, 62])],
+                [(2, 2, [72]), (4, 4, [76]), (8, 2, [74]), (10, 4, [79]), (14, 2, [81])],
+                [(0, 16, c)],
+            ]
+        case .drums:
+            let k = 36, s = 38, h = 42, o = 46, crash = 49
+            let groove: [(Int, Int, [Int])] = [(0, 2, [k, h]), (2, 2, [h]), (4, 2, [s, h]), (6, 2, [k, h]), (8, 2, [k, h]), (10, 2, [h]), (12, 2, [s, h]), (14, 2, [o])]
+            bars = [
+                [(0, 2, [k, crash])] + groove.dropFirst(), groove,
+                [(0, 1, [k, h]), (1, 1, [h]), (2, 1, [h]), (3, 1, [k, h]), (4, 1, [s, h]), (5, 1, [h]), (6, 1, [k, h]), (7, 1, [h]), (8, 2, [k, h]), (10, 2, [h]), (12, 4, [s, h])],
+                [(0, 2, [k, h]), (2, 2, [h]), (4, 2, [s, h]), (6, 2, [k, h]), (8, 1, [s]), (9, 1, [s]), (10, 1, [50]), (11, 1, [50]), (12, 1, [47]), (13, 1, [47]), (14, 1, [43]), (15, 1, [43])],
+                [(0, 4, [k, crash]), (4, 4, [s]), (10, 2, [k]), (12, 4, [s])],
+                [(0, 4, [k, h]), (4, 4, [h]), (8, 4, [s, h]), (12, 4, [h])],
+            ]
+        }
+        var notes: [ScoreChart.Note] = []
+        for r in 0..<3 { for (b, bar) in bars.enumerated() { for n in bar {
+            let at = (r * bars.count + b) * 16 + n.0
+            for m in n.2 { notes.append(.init(start: at, end: at + n.1, midi: m)) }
+        } } }
+        return ScoreChart(gridID: scoreGrid.id, notes: notes)
     }
 
     private static func writeStems(_ id: String) throws {

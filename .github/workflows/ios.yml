@@ -205,7 +205,7 @@ jobs:
             # The first song opened on a fresh simulator can stay black for 25 s or more, so open it once before the real shot.
             snap "$1" warmup.png 60 -YBDemo -YBOpenFirst; rm -f shots/warmup.png
             snap "$1" "$2"2-song.png 45 -YBDemo -YBOpenFirst
-            for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result Bass:7-bass; do
+            for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result Bass:7-bass Guitar:8-guitar Drums:9-drums; do
               snap "$1" "$2${v##*:}.png" 30 -YBDemo -YBOpenFirst "-YB${v%%:*}"
             done
             xcrun simctl ui "$1" appearance light
