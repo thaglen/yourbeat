@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// A change to a song's lyrics, saved by SongView.
 struct LyricsSave {
@@ -26,6 +27,8 @@ struct LyricsCard: View {
     var onFullScreen: () -> Void = {}
 
     @State private var writing = false
+    @State private var writingText = ""
+    @State private var askDownload = false
     @State private var problem: String?
     @State private var confirmRewrite = false
 
@@ -41,7 +44,7 @@ struct LyricsCard: View {
         Card(title: "Lyrics") {
             if let problem { Text(problem).font(.footnote).foregroundStyle(.red) }
             if writing {
-                HStack { ProgressView(); Text("Listening to the vocals and writing the lyrics…").font(.footnote) }
+                HStack { ProgressView(); Text(writingText.isEmpty ? "Listening to the vocals and writing the lyrics…" : writingText).font(.footnote) }
             } else if lines.isEmpty {
                 Text(song.separated
                      ? "YourBeat can write the lyrics by listening to the vocals, on your iPhone. Or paste them in, and tap along once to sync them."
@@ -118,6 +121,16 @@ struct LyricsCard: View {
         .sheet(isPresented: $pasting) {
             LyricsLineEditor(song: song, player: player, startInText: true, onSave: onSave)
         }
+        .confirmationDialog("Download the lyrics model?", isPresented: $askDownload, titleVisibility: .visible) {
+            Button("Download (about \(Whisper.approxMB) MB) and write") { writeLyrics(allowDownload: true) }
+            Button("Use Apple's speech recognition instead") {
+                UserDefaults.standard.set("apple", forKey: "lyricsEngine")
+                writeLyrics()
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("YourBeat writes lyrics with Whisper, a speech model that runs on your iPhone, so your music never leaves it. It's a one-time download of about \(Whisper.approxMB) MB, so use Wi-Fi. Apple's built-in recognition needs no download but gets more words wrong. You can switch in Settings.")
+        }
         .confirmationDialog("Replace your edited lyrics?", isPresented: $confirmRewrite, titleVisibility: .visible) {
             Button("Write again from the vocals", role: .destructive) { writeLyrics() }
             Button("Keep my edits", role: .cancel) {}
@@ -140,14 +153,32 @@ struct LyricsCard: View {
         if song.separated && (song.lyrics ?? "").isEmpty { writeLyrics() }
     }
 
-    private func writeLyrics() {
+    private func writeLyrics(allowDownload: Bool = false) {
         guard !writing else { return }
+        if Whisper.enabled && !Whisper.ready && !allowDownload { askDownload = true; return }
         writing = true
+        writingText = ""
         problem = nil
         let id = song.id
+        // keep the screen on while it works, and ask iOS for a little more time if the phone is locked anyway
+        PlayerEngine.lyricsKeepsScreenOn = true
+        let bg = BackgroundTime(name: "Writing lyrics")
         Task {
+            defer {
+                PlayerEngine.lyricsKeepsScreenOn = false
+                bg.end()
+            }
             do {
-                let lines = try await LyricsWriter.write(songId: id)
+                let lines = try await LyricsWriter.write(songId: id) { stage in
+                    Task { @MainActor in
+                        switch stage {
+                        case .downloading(let p):
+                            writingText = "Downloading the lyrics model (one time only): \(Int(p * Double(Whisper.approxMB))) of \(Whisper.approxMB) MB"
+                        case .listening(let k, let n):
+                            writingText = "Listening to the vocals: phrase group \(k) of \(n)…"
+                        }
+                    }
+                }
                 onSave(LyricsSave(text: lines.map(\.text).joined(separator: "\n"), times: lines.map { Int64($0.start * kSampleRate) }, ai: true, source: .written))
             } catch {
                 problem = error.localizedDescription
@@ -188,5 +219,20 @@ struct LyricLineText: View {
             }
             return acc + sep + Text(w)
         }
+    }
+}
+
+/// Asks iOS for extra time to finish work if the app leaves the screen, and gives it back when done.
+@MainActor final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }

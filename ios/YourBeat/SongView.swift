@@ -546,8 +546,16 @@ struct SongView: View {
                 Button { detectTempo() } label: { Label("Detect tempo", systemImage: "waveform.badge.magnifyingglass") }
                     .buttonStyle(.bordered).disabled(detecting)
                 if detecting { ProgressView() }
+                Spacer()
+                if let bpm = s.bpm {
+                    // detection can land on double or half the felt tempo; one tap fixes it
+                    Button("½×") { scaleTempo(bpm / 2) }.buttonStyle(.bordered).disabled(bpm / 2 < 30)
+                        .accessibilityLabel("Half the tempo")
+                    Button("2×") { scaleTempo(bpm * 2) }.buttonStyle(.bordered).disabled(bpm * 2 > 300)
+                        .accessibilityLabel("Double the tempo")
+                }
             }
-            Text(tempoNote(s) + "Tap along to set the tempo, and press “Beat 1 is now” on a downbeat while playing to line up the click.")
+            Text(tempoNote(s) + "If the click feels twice as fast (or slow) as the song, tap ½× (or 2×). Tap along to set the tempo, and press “Beat 1 is now” on a downbeat while playing to line up the click.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -585,6 +593,12 @@ struct SongView: View {
             update { $0.bpm = t.bpm; $0.beatOffset = t.offset; $0.bpmSource = source }
             rebuildClick()
         }
+    }
+
+    /// Halves or doubles the tempo, keeping the beat grid on the same downbeat.
+    private func scaleTempo(_ bpm: Double) {
+        update { $0.bpm = (bpm * 100).rounded() / 100; $0.bpmSource = "you" }
+        rebuildClick()
     }
 
     private func tap() {

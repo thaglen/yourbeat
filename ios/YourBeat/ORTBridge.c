@@ -88,6 +88,36 @@ fail:
     return rc;
 }
 
+static size_t elem_size(int type) { return type == 7 ? 8 : 4; }
+
+int yb_run(YBSession *s,
+           int nin, const char *const *in_names, void *const *in_data, const int64_t *in_shapes, const int *in_ranks, const int *in_types,
+           int nout, const char *const *out_names, void *const *out_data, const int64_t *out_shapes, const int *out_ranks,
+           char *err, int errlen) {
+    OrtValue *ins[16] = {0}, *outs[16] = {0};
+    int rc = 1;
+    if (nin > 16 || nout > 16) { snprintf(err, (size_t)errlen, "too many tensors"); return 1; }
+    for (int i = 0; i < nin; i++) {
+        const int64_t *sh = in_shapes + 6 * i;
+        size_t n = 1;
+        for (int d = 0; d < in_ranks[i]; d++) n *= (size_t)sh[d];
+        TRY(api()->CreateTensorWithDataAsOrtValue(s->mem, in_data[i], n * elem_size(in_types[i]), sh, (size_t)in_ranks[i],
+                                                  (ONNXTensorElementDataType)in_types[i], &ins[i]));
+    }
+    for (int i = 0; i < nout; i++) {
+        const int64_t *sh = out_shapes + 6 * i;
+        size_t n = 1;
+        for (int d = 0; d < out_ranks[i]; d++) n *= (size_t)sh[d];
+        TRY(api()->CreateTensorWithDataAsOrtValue(s->mem, out_data[i], n * 4, sh, (size_t)out_ranks[i],
+                                                  ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &outs[i]));
+    }
+    TRY(api()->Run(s->session, NULL, in_names, (const OrtValue *const *)ins, (size_t)nin, out_names, (size_t)nout, outs));
+    rc = 0;
+fail:
+    for (int i = 0; i < 16; i++) { if (ins[i]) api()->ReleaseValue(ins[i]); if (outs[i]) api()->ReleaseValue(outs[i]); }
+    return rc;
+}
+
 void yb_session_release(YBSession *s) {
     if (!s) return;
     if (s->session) api()->ReleaseSession(s->session);

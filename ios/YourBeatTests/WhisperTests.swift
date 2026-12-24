@@ -1,0 +1,58 @@
+import XCTest
+import AVFoundation
+@testable import YourBeat
+
+/// Whisper lyric writing: download the model, then transcribe a LibriSpeech clip and compare with its transcript.
+final class WhisperTests: XCTestCase {
+    func testChunksSkipSilenceAndStayShort() {
+        // 3 s of tone, 4 s silence, 40 s of tone
+        var x = [Float](repeating: 0, count: 47 * 16_000)
+        for i in 0..<(3 * 16_000) { x[i] = sin(Float(i) * 0.1) * 0.5 }
+        for i in (7 * 16_000)..<(47 * 16_000) { x[i] = sin(Float(i) * 0.1) * 0.5 }
+        let c = Whisper.chunks(x)
+        print("whisper chunks: \(c.map { "\(Double($0.0) / 16_000)-\(Double($0.1) / 16_000)" })")
+        XCTAssertGreaterThanOrEqual(c.count, 3)
+        XCTAssertTrue(c.allSatisfy { $0.1 - $0.0 <= 30 * 16_000 })
+        XCTAssertFalse(c.contains { $0.0 > 4 * 16_000 && $0.1 < 6 * 16_000 }, "the silence is skipped")
+    }
+
+    func testTranscribesSpeech() async throws {
+        let t0 = Date()
+        try await Whisper.download { _ in }
+        print("whisper download/check: \(Int(Date().timeIntervalSince(t0))) s, \(Whisper.bytesOnDisk / 1_000_000) MB")
+        let base = URL(string: Whisper.base)!
+        let (wav, _) = try await URLSession.shared.download(from: base.appendingPathComponent("whisper_test.wav"))
+        let (txt, _) = try await URLSession.shared.download(from: base.appendingPathComponent("whisper_test.txt"))
+        let truth = try String(contentsOf: txt, encoding: .utf8)
+        let f = try AVAudioFile(forReading: wav)
+        let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length))!
+        try f.read(into: buf, frameCount: AVAudioFrameCount(f.length))
+        let audio = Array(UnsafeBufferPointer(start: buf.floatChannelData![0], count: Int(buf.frameLength)))
+        let t1 = Date()
+        let segs = try Whisper.transcribe(audio) { _, _ in }
+        let text = segs.flatMap { $0.words.map(\.text) }.joined(separator: " ")
+        print("whisper took \(String(format: "%.1f", Date().timeIntervalSince(t1))) s for \(audio.count / 16_000) s of audio, peak \(yb_memory_footprint() / 1_048_576) MB")
+        print("whisper heard: \(text)")
+        print("whisper truth: \(truth)")
+        print("whisper segments: \(segs.map { String(format: "%.2f-%.2f", $0.start, $0.end) })")
+        let w = wer(truth, text)
+        print("whisper WER \(w)")
+        XCTAssertLessThan(w, 0.2)
+        XCTAssertFalse(segs.isEmpty)
+    }
+
+    private func wer(_ ref: String, _ hyp: String) -> Double {
+        func norm(_ s: String) -> [String] { s.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "'" }.split(separator: " ").map(String.init) }
+        let r = norm(ref), h = norm(hyp)
+        var d = Array(0...h.count)
+        for i in 1...max(1, r.count) where !r.isEmpty {
+            var p = d[0]; d[0] = i
+            for j in stride(from: 1, through: h.count, by: 1) {
+                let t = d[j]
+                d[j] = min(d[j] + 1, d[j - 1] + 1, p + (r[i - 1] == h[j - 1] ? 0 : 1))
+                p = t
+            }
+        }
+        return Double(d[h.count]) / Double(max(1, r.count))
+    }
+}

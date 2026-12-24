@@ -55,6 +55,7 @@ struct StorageView: View {
             Section {
                 HStack { Text("Songs"); Spacer(); Text(StorageInfo.format(songsTotal)).foregroundStyle(.secondary) }
                 HStack { Text("Separation model"); Spacer(); Text(StorageInfo.format(modelSize)).foregroundStyle(.secondary) }
+                HStack { Text("Lyrics model"); Spacer(); Text(StorageInfo.format(Whisper.bytesOnDisk)).foregroundStyle(.secondary) }
             } header: { Text("Used on this iPhone") }
 
             Section {
