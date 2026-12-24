@@ -12,6 +12,8 @@ name: iOS release (App Store Connect)
 #   ASC_KEY_P8       the whole contents of the downloaded AuthKey_<id>.p8 file
 #   APPLE_TEAM_ID    the 10-character Team ID from the developer account's Membership page
 on:
+  push:
+    tags: ["ios-release-*"]   # pushing a tag such as ios-release-1.0-1 also starts it
   workflow_dispatch:
     inputs:
       runner:

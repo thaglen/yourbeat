@@ -36,7 +36,7 @@ Then delete the `.p8` from Downloads. GitHub holds the only copy you need, and a
 
 ## Each release
 1. Raise `MARKETING_VERSION` in `ios/project.yml` when the version changes (it starts at `1.0`, which must match the version on the App Store tab). The build number is set by the workflow (100 + run number) and always goes up.
-2. GitHub → **Actions** → **iOS release (App Store Connect)** → **Run workflow**.
+2. GitHub → **Actions** → **iOS release (App Store Connect)** → **Run workflow**, or push a tag named `ios-release-<version>-<n>`.
 3. About 10–30 minutes after it finishes, the build appears under the app's **TestFlight** tab. Install it with the TestFlight app on your iPhone and check it.
 4. On the app's **App Store** tab, pick that build, fill in what's new, and **Add for Review**.
 
