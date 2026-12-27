@@ -60,6 +60,8 @@ jobs:
           mkdir -p shots && adb pull /sdcard/Download/. shots/ || true
           adb logcat -d -s YourBeatTest:I AndroidRuntime:E | tail -120
           grep -q '^OK (' result.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: YourBeat-PC-emulator, path: android/app/build/outputs/apk/debug/app-debug.apk, retention-days: 30 }
       - name: Publish the emulator screenshots
         if: always()
         env:
@@ -85,3 +87,15 @@ jobs:
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" YourBeat.apk --target "$GITHUB_SHA" --title "YourBeat for Android ($TAG)" \
             --notes "Tester build. On the phone, open this page, tap YourBeat.apk, and allow the browser to install it. Commit ${GITHUB_SHA::7}." --prerelease
+      - uses: actions/download-artifact@v4
+        with: { name: YourBeat-PC-emulator, path: pc }
+      - name: Publish the PC emulator build on its own page
+        # kept apart from the phone's APK, so a tester can't pick the wrong file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv pc/app-debug.apk YourBeat-PC-emulator.apk
+          gh release delete android-pc-emulator --yes --cleanup-tag || true
+          gh release create android-pc-emulator YourBeat-PC-emulator.apk --target "$GITHUB_SHA" --title "YourBeat for the Android emulator on a PC" \
+            --notes "Only for the Android Studio emulator on a computer. For a phone, use the android-test or latest-android release. Drag the file onto the running emulator to install it. Commit ${GITHUB_SHA::7}." --prerelease
