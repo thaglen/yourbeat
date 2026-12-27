@@ -27,7 +27,11 @@ class AppTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val phone = UiDevice.getInstance(inst)
 
-    init { Configurator.getInstance().waitForIdleTimeout = 0 }   // the screen keeps moving during a split and while playing
+    init {
+        Configurator.getInstance().waitForIdleTimeout = 0   // the screen keeps moving during a split and while playing
+        // Android's one-time "Viewing full screen" notice would cover the app
+        inst.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
+    }
 
     private fun await(what: BySelector, seconds: Int = 15) =
         phone.wait(Until.findObject(what), seconds * 1000L) ?: throw AssertionError("not on screen: $what").also { shot("missing") }
@@ -35,7 +39,7 @@ class AppTest {
 
     /** Drags the page by a part of the screen's height and holds still at the end, so that it doesn't fling past things. */
     private fun drag(by: Double) {
-        val x = phone.displayWidth / 2
+        val x = phone.displayWidth / 50     // beside the cards, because a drag that starts on a fader moves the fader
         val to = android.graphics.Point(x, (phone.displayHeight * (0.55 + by / 2)).toInt())
         phone.swipe(arrayOf(android.graphics.Point(x, (phone.displayHeight * (0.55 - by / 2)).toInt()), to, to), 20)
         Thread.sleep(300)
