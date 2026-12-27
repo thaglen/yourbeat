@@ -32,6 +32,7 @@ android {
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("tester")
+            isDebuggable = false   // debuggable apps run much slower, which would spoil the emulator's split timings
             ndk { abiFilters += listOf("x86_64", "arm64-v8a") }   // x86_64 is for the emulator
         }
         release {

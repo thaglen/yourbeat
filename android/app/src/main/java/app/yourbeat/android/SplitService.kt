@@ -81,7 +81,7 @@ class SplitService : Service() {
                     onSuccess = { r ->
                         if (r == null) SplitJob.Finished(song.id, false, "Split cancelled.")
                         else SplitJob.Finished(song.id, true, "Split into 6 stems in ${formatEta(r.seconds)}. " +
-                            "A 4-minute song would take about ${formatEta(r.seconds / r.songSeconds * 240)} on this phone.")
+                            "A 4-minute song would take about ${formatEta(r.fourMinutes)} on this phone.")
                     },
                     onFailure = { SplitJob.Finished(song.id, false, "The split failed: ${it.message ?: it}") })
                 working = false

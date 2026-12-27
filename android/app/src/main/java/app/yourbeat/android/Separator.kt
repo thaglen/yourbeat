@@ -135,7 +135,8 @@ sealed interface SplitPhase {
     data class Splitting(val done: Int, val total: Int, val secondsLeft: Double) : SplitPhase
 }
 
-data class SplitResult(val seconds: Double, val songSeconds: Double, val peakMb: Int)
+/** [fourMinutes] is how long a 4-minute song would take. The first part is slower, so it counts only once. */
+data class SplitResult(val seconds: Double, val songSeconds: Double, val peakMb: Int, val fourMinutes: Double)
 
 object Separator {
     /** Splits a song into Library.stem files. Returns null if it was cancelled. */
@@ -161,17 +162,34 @@ object Separator {
             SplitLog.add("Starting the model with $threads threads, app is using ${Device.rssMb()} MB")
             val start = System.nanoTime()
             fun since(t: Long) = (System.nanoTime() - t) / 1e9
+            var firstPart = 0.0      // until the first part is done, including starting the model
+            var later = 0.0
+            var perPart = 0.0
+            var fourMinuteParts = 1
             val done = OrtStemModel(m, threads).use { model ->
                 SplitLog.add("Model started in %.1f s, peak %d MB".format(since(start), peak.mb))
                 temp.mapTo(writers) { PcmWriter(it) }
+                var modelTime = 0.0
+                val timed = object : StemModel by model {
+                    override fun run(input: FloatBuffer, output: FloatBuffer) {
+                        val t = System.nanoTime()
+                        model.run(input, output)
+                        modelTime = since(t)
+                    }
+                }
                 var partStart = System.nanoTime()
-                val splitStart = partStart
-                SplitLoop(model, model.input, model.output).run(src,
+                val loop = SplitLoop(timed, model.input, model.output)
+                fourMinuteParts = loop.parts(240 * SAMPLE_RATE)
+                loop.run(src,
                     write = { s, l, r, n -> writers[s].write(l, r, n) },
                     onPart = { k, total ->
-                        SplitLog.add("Part %d of %d: %.1f s, peak %d MB, %s".format(k, total, since(partStart), peak.mb, Device.thermal()))
+                        val took = since(partStart)
                         partStart = System.nanoTime()
-                        onPhase(SplitPhase.Splitting(k, total, since(splitStart) / k * (total - k)))
+                        SplitLog.add("Part %d of %d: %.1f s (model %.1f s), peak %d MB, %s"
+                            .format(k, total, took, modelTime, peak.mb, Device.thermal()))
+                        if (k == 1) { firstPart = since(start); perPart = modelTime }
+                        else { later += took; perPart = later / (k - 1) }
+                        onPhase(SplitPhase.Splitting(k, total, perPart * (total - k)))
                     },
                     cancelled = cancelled)
             }
@@ -179,9 +197,10 @@ object Separator {
             writers.clear()
             if (!done) { SplitLog.add("Cancelled"); return null }
             temp.forEachIndexed { i, f -> if (!f.renameTo(Library.stem(songId, i))) throw IOException("couldn't save the stems") }
-            val r = SplitResult(since(start), src.frames / SAMPLE_RATE.toDouble(), peak.mb)
+            val r = SplitResult(since(start), src.frames / SAMPLE_RATE.toDouble(), peak.mb,
+                firstPart + perPart * (fourMinuteParts - 1))
             SplitLog.add("Finished: %.0f s of music took %.0f s, so a 4-minute song would take about %s. Peak memory %d MB."
-                .format(r.songSeconds, r.seconds, formatEta(r.seconds / r.songSeconds * 240), r.peakMb))
+                .format(r.songSeconds, r.seconds, formatEta(r.fourMinutes), r.peakMb))
             return r
         } finally {
             peak.stop()

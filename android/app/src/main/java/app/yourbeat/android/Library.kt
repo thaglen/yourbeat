@@ -221,9 +221,18 @@ class PcmFile(file: File) : PcmSource {
     override val frames = data.capacity() / 2
 
     override fun read(from: Int, count: Int, left: FloatArray, right: FloatArray) {
-        for (i in 0 until count) {
-            left[i] = data[2 * (from + i)] / 32768f
-            right[i] = data[2 * (from + i) + 1] / 32768f
+        val block = ShortArray(min(count, 8192) * 2)
+        val view = data.duplicate()     // its own position, so several threads can read
+        view.position(2 * from)
+        var at = 0
+        while (at < count) {
+            val n = min(count - at, block.size / 2)
+            view.get(block, 0, 2 * n)
+            for (i in 0 until n) {
+                left[at + i] = block[2 * i] / 32768f
+                right[at + i] = block[2 * i + 1] / 32768f
+            }
+            at += n
         }
     }
 
