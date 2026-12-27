@@ -27,7 +27,9 @@ class App : Application() {
         super.onCreate()
         Device.open(this)
         SplitLog.open(this)
+        Prefs.open(this)
         ModelStore.dir = File(filesDir, "models")
+        PcmCache.root = File(cacheDir, "pcm").apply { mkdirs() }
         Library.open(this)
     }
 }
@@ -71,11 +73,22 @@ class SplitService : Service() {
         lock.acquire(3 * 60 * 60 * 1000L)
         thread(name = "split") {
             SplitLog.begin("Song: ${formatTime(song.seconds)} long, ${model.label.lowercase()} model")
-            val result = runCatching { Separator.split(song.id, model, ::report) { SplitJob.cancelled } }
+            val result = runCatching { Separator.split(song, model, ::report) { SplitJob.cancelled } }
+            // the drums give a cleaner tempo than the full mix
+            val tempo = if (result.getOrNull() == null) null else runCatching {
+                BeatTracker.estimate(PcmFile(PcmCache.file(song.id, "stem${Stem.DRUMS.ordinal}")))
+            }.getOrNull()
             result.onFailure { SplitLog.add("Failed: $it") }
             SplitLog.end()
             main.post {
-                result.getOrNull()?.let { Library.edit(song.id) { s -> s.copy(separated = true) } }
+                result.getOrNull()?.let { Library.edit(song.id) { s ->
+                    // keep a tempo you set yourself
+                    val t = tempo?.takeIf { s.tempoSource != TempoSource.YOU }
+                    s.copy(separated = true, bpm = t?.bpm ?: s.bpm, beatOffset = t?.offset ?: s.beatOffset,
+                        tempoSource = if (t != null) TempoSource.DRUMS else s.tempoSource)
+                }
+                Prefs.phoneTested = true
+                SongJobs.afterSplit(song.id) }
                 SplitJob.running = null
                 SplitJob.finished = result.fold(
                     onSuccess = { r ->
@@ -104,6 +117,7 @@ class SplitService : Service() {
                 "Downloading the separation model (one time only): ${(p.part * 250).toInt()} of 250 MB" to p.part
             }
             SplitPhase.Loading -> "Starting the separation model…" to null
+            is SplitPhase.Saving -> "Saving the stems: ${p.stems} of 6" to p.stems / 6f
             is SplitPhase.Splitting -> "Part ${p.done} of ${p.total}, about ${formatEta(p.secondsLeft)} left" to p.done / p.total.toFloat()
         }
         main.post {

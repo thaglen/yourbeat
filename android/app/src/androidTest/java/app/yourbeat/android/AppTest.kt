@@ -33,6 +33,16 @@ class AppTest {
         phone.wait(Until.findObject(what), seconds * 1000L) ?: throw AssertionError("not on screen: $what").also { shot("missing") }
     private fun tap(what: BySelector) { await(what).click(); Thread.sleep(300) }
 
+    /** Scrolls down until it's on screen. */
+    private fun scrollTo(what: BySelector) {
+        repeat(12) {
+            if (phone.hasObject(what)) return
+            phone.swipe(phone.displayWidth / 2, phone.displayHeight * 7 / 10, phone.displayWidth / 2, phone.displayHeight * 4 / 10, 20)
+            Thread.sleep(400)
+        }
+        await(what, 1)
+    }
+
     private fun shot(name: String) {
         Thread.sleep(700)
         inst.uiAutomation.executeShellCommand("screencap -p /sdcard/Download/$name.png").use { fd ->
@@ -63,19 +73,36 @@ class AppTest {
 
             val song = Library.songs.first()
             assertTrue(song.separated)
-            val stems = List(6) { PcmFile(Library.stem(song.id, it)) }
+            assertTrue(PcmCache.ready(song))
+            val stems = List(6) { PcmFile(PcmCache.file(song.id, "stem$it")) }
             stems.forEach { assertEquals(song.frames, it.frames) }
+            val stored = sizeOf(Library.dir(song.id))
+            android.util.Log.i("YourBeatTest", "the ${song.seconds.toInt()} s song takes ${stored / 1000} KB")
+            assertTrue("$stored", stored < 8_000_000)
+            assertEquals("tempo of the test tune", 100.0, song.bpm!!, 0.5)
             val e = stems.map(::energy)
             android.util.Log.i("YourBeatTest", "stem energy " + Stem.entries.joinToString { "${it.label} ${e[it.ordinal].toInt()}" })
             assertTrue("drums and bass should lead: $e", e[Stem.DRUMS.ordinal] + e[Stem.BASS.ordinal] > e.sum() * 0.5)
 
+            scrollTo(By.desc("Mute Drums"))
             tap(By.desc("Mute Drums"))
             assertEquals(0f, Library.song(song.id)!!.state.gains[Stem.DRUMS.ordinal])
             tap(By.desc("Play"))
             // any position from 2 s on: the screen is only checked about once a second
             await(By.text(java.util.regex.Pattern.compile("0:(0[2-9]|[12]\\d)\\.\\d")))
             shot("4-mixer")
-            tap(By.desc("Pause"))
+            // the lock-screen controls follow the player and drive it
+            val media = inst.targetContext.getSystemService(android.app.NotificationManager::class.java)
+            assertTrue("no playback notification", media.activeNotifications.any { it.id == 2 })
+            phone.pressHome()
+            Thread.sleep(1000)
+            val before = NowPlaying.player!!.currentFrame
+            Thread.sleep(1000)
+            assertTrue("stopped in the background", NowPlaying.player!!.currentFrame > before + SAMPLE_RATE / 2)
+            inst.runOnMainSync { NowPlaying.session!!.controller.transportControls.pause() }
+            Thread.sleep(500)
+            assertTrue("the lock screen's pause button did nothing", !NowPlaying.player!!.isPlaying)
+            android.util.Log.i("YourBeatTest", "chords " + Library.song(song.id)!!.chords?.joinToString { it.name })
         }
     }
 
@@ -84,7 +111,7 @@ class AppTest {
         val file = File(inst.targetContext.cacheDir, "p.pcm")
         PcmWriter(file).use { w -> for (i in 0 until 4 * SAMPLE_RATE) { val v = (0.2 * sin(i * 0.06)).toFloat(); w.put(v, v) } }
         lateinit var p: Player
-        inst.runOnMainSync { p = Player(inst.targetContext, listOf(file)) }
+        inst.runOnMainSync { p = Player(inst.targetContext, listOf(PcmFile(file))) }
         fun secs() = p.currentFrame / 44100.0
         try {
             inst.runOnMainSync { p.play() }
@@ -98,13 +125,22 @@ class AppTest {
             inst.runOnMainSync { p.setSpeedAndKey(0.5f, 2); p.seek(SAMPLE_RATE); p.play() }
             Thread.sleep(2000)
             assertTrue("half speed for 2 s from 1 s: ${secs()}", secs() in 1.5..2.3)
-            inst.runOnMainSync { p.setSpeedAndKey(1f, 0); p.setLoop(SAMPLE_RATE, SAMPLE_RATE * 3 / 2, true) }
+            inst.runOnMainSync { p.setSpeedAndKey(1f, 0); p.setLoop(SAMPLE_RATE until SAMPLE_RATE * 3 / 2) }
             repeat(20) { Thread.sleep(100); assertTrue("in loop: ${secs()}", secs() in 0.99..1.51) }
-            inst.runOnMainSync { p.setLoop(null, null, false); p.seek(3 * SAMPLE_RATE) }
+            inst.runOnMainSync { p.setLoop(null); p.seek(3 * SAMPLE_RATE) }
             Thread.sleep(2500)
             inst.runOnMainSync { }
             assertTrue("stops at the end", !p.isPlaying)
             assertEquals(0.0, secs(), 0.01)
+            // a one-second count-in before the song
+            inst.runOnMainSync { p.seek(SAMPLE_RATE); p.play(CountIn(2, 120.0, 4)) }
+            Thread.sleep(600)
+            assertTrue("counting in", p.countingIn)
+            assertEquals(1.0, secs(), 0.01)
+            Thread.sleep(1200)
+            assertTrue("the song follows the count-in: ${secs()}", !p.countingIn && secs() in 1.2..2.0)
+            val heard = p.audibleFrame / 44100.0
+            assertTrue("heard $heard, playing ${secs()}", heard in secs() - 0.8..secs() + 0.05)
         } finally { inst.runOnMainSync { p.release() } }
     }
 
@@ -118,7 +154,7 @@ class AppTest {
         val f = File(inst.targetContext.cacheDir, "tone.wav").apply { writeBytes(wav.array()) }
         val song = Library.import(inst.targetContext, Uri.fromFile(f)) {}
         assertTrue("${song.seconds}", abs(song.seconds - 3) < 0.02)
-        val src = PcmFile(Library.original(song.id))
+        val src = PcmFile(PcmCache.file(song.id, "original"))
         val l = FloatArray(src.frames)
         src.read(0, src.frames, l, FloatArray(src.frames))
         val crossings = (1 until l.size).count { l[it - 1] < 0 && l[it] >= 0 }
@@ -126,5 +162,68 @@ class AppTest {
         assertTrue(l.max() in 0.45f..0.52f)
         Library.dir(song.id).deleteRecursively()
         assertNull(Library.song(song.id))
+    }
+
+    /** Every storage quality has to give back the same audio, in the same place to the sample. */
+    @Test fun storedAudioStaysLinedUp() {
+        val n = 5 * SAMPLE_RATE + 777
+        val rnd = java.util.Random(9)
+        val x = FloatArray(n)
+        for (hit in 0 until 40) {
+            val at = rnd.nextInt(n - 6000)
+            val f = 100 + rnd.nextInt(2000)
+            for (i in 0 until 6000) x[at + i] += (0.2 * sin(2 * PI * f * i / SAMPLE_RATE) * Math.exp(-i / 1200.0)).toFloat()
+        }
+        val dir = PcmCache.dir("roundtrip")
+        val pcm = File(dir, "a.pcm")
+        PcmWriter(pcm).use { it.write(x, x, n) }
+        for (q in Quality.entries) {
+            val packed = File(dir, "a.yba")
+            val back = File(dir, "b.pcm")
+            AudioFile.encode(pcm, packed, q)
+            AudioFile.decode(packed, back)
+            val got = PcmFile(back)
+            assertEquals(n, got.frames)
+            val y = FloatArray(n)
+            got.read(0, n, y, FloatArray(n))
+            fun match(lag: Int): Double { var s = 0.0; for (i in 100 until n - 100) s += x[i] * y[i + lag]; return s }
+            val best = (-60..60).maxBy(::match)
+            android.util.Log.i("YourBeatTest", "$q: ${packed.length() / 1000} KB, off by $best samples")
+            assertEquals("$q", 0, best)
+            var error = 0.0
+            var power = 0.0
+            for (i in 0 until n) { error += (x[i] - y[i]) * (x[i] - y[i]); power += x[i] * x[i] }
+            assertTrue("$q noise ${error / power}", error / power < if (q == Quality.LOSSLESS) 1e-6 else 0.03)
+        }
+        dir.deleteRecursively()
+    }
+
+    /** The song list with a few made-up songs, the settings and the light theme. */
+    @Test fun looksRight() {
+        val ids = List(4) { "demo-$it" }
+        inst.runOnMainSync {
+            val names = listOf("Morning Drive" to "The Example Band", "Slow Burn" to "Sample Artist", "Garage Practice" to null, "Campfire Song" to "Demo Trio")
+            names.forEachIndexed { k, (name, artist) ->
+                Library.save(Song(ids[k], name, System.currentTimeMillis() - k * 3_600_000L, 200 * SAMPLE_RATE, List(400) { 0.5f }, separated = k % 2 == 0,
+                    artist = artist, favorite = k == 0, folder = if (k == 3) "Setlist" else null, bpm = listOf(120.0, 84.0, 132.0, null)[k]))
+            }
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                await(By.text("Morning Drive"))
+                shot("5-songs")
+                tap(By.text("Settings"))
+                await(By.text("Appearance"))
+                shot("6-settings")
+                tap(By.text("Light"))
+                shot("7-light")
+                tap(By.desc("Back"))
+                await(By.text("Morning Drive"))
+                shot("8-light-songs")
+                tap(By.text("Scores"))
+                await(By.textContains("No scores yet"))
+                tap(By.desc("Back"))
+            }
+        } finally { inst.runOnMainSync { Prefs.theme = ThemeChoice.DARK.name; ids.forEach(Library::delete) } }
     }
 }

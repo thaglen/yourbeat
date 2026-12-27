@@ -132,6 +132,7 @@ class OrtStemModel(m: SplitModel, threads: Int) : StemModel, Closeable {
 sealed interface SplitPhase {
     data class Download(val part: Float) : SplitPhase
     data object Loading : SplitPhase
+    data class Saving(val stems: Int) : SplitPhase
     data class Splitting(val done: Int, val total: Int, val secondsLeft: Double) : SplitPhase
 }
 
@@ -139,10 +140,10 @@ sealed interface SplitPhase {
 data class SplitResult(val seconds: Double, val songSeconds: Double, val peakMb: Int, val fourMinutes: Double)
 
 object Separator {
-    /** Splits a song into Library.stem files. Returns null if it was cancelled. */
-    fun split(songId: String, m: SplitModel, onPhase: (SplitPhase) -> Unit, cancelled: () -> Boolean): SplitResult? {
-        val src = PcmFile(Library.original(songId))
-        val space = Library.dir(songId).usableSpace
+    /** Splits a song into its stem files. Returns null if it was cancelled. */
+    fun split(song: Song, m: SplitModel, onPhase: (SplitPhase) -> Unit, cancelled: () -> Boolean): SplitResult? {
+        val src = PcmCache.open(song, listOf("original")).single()
+        val space = PcmCache.root.usableSpace
         val need = 6L * src.frames * 4 + (if (ModelStore.ready(m)) 0 else m.size) + 50_000_000
         if (space < need) throw IOException("not enough free storage. This needs ${need / 1_000_000} MB and ${space / 1_000_000} MB is free.")
 
@@ -155,7 +156,7 @@ object Separator {
 
         onPhase(SplitPhase.Loading)
         val peak = PeakSampler()
-        val temp = List(6) { File(Library.dir(songId), "stem$it.part") }
+        val temp = List(6) { File(PcmCache.dir(song.id), "stem$it.part") }
         val writers = mutableListOf<PcmWriter>()
         try {
             val threads = Device.splitThreads()
@@ -196,7 +197,14 @@ object Separator {
             writers.forEach { it.close() }
             writers.clear()
             if (!done) { SplitLog.add("Cancelled"); return null }
-            temp.forEachIndexed { i, f -> if (!f.renameTo(Library.stem(songId, i))) throw IOException("couldn't save the stems") }
+            temp.forEachIndexed { i, f -> if (!f.renameTo(File(PcmCache.dir(song.id), "stem$i.pcm"))) throw IOException("couldn't save the stems") }
+            // compress them for keeps
+            onPhase(SplitPhase.Saving(0))
+            Library.dir(song.id).listFiles().orEmpty().filter { it.name.matches(Regex("stem\\d\\.pcm")) }.forEach { it.delete() }
+            val saving = System.nanoTime()
+            PcmCache.store(song.id, List(6) { "stem$it" }, { onPhase(SplitPhase.Saving(it)) }, cancelled)
+            if (cancelled()) { SplitLog.add("Cancelled"); return null }
+            SplitLog.add("Stems compressed in %.1f s".format(since(saving)))
             val r = SplitResult(since(start), src.frames / SAMPLE_RATE.toDouble(), peak.mb,
                 firstPart + perPart * (fourMinuteParts - 1))
             SplitLog.add("Finished: %.0f s of music took %.0f s, so a 4-minute song would take about %s. Peak memory %d MB."

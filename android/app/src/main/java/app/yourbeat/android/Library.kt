@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.mutableStateListOf
@@ -20,39 +21,9 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-@Serializable
-data class MixState(
-    val vol: List<Float> = List(6) { 1f },
-    val mute: List<Boolean> = List(6) { false },
-    val solo: List<Boolean> = List(6) { false },
-    val tempo: Float = 1f,
-    val semis: Int = 0,
-    val loopA: Int? = null,
-    val loopB: Int? = null,
-    val loopOn: Boolean = false,
-) {
-    /** Level of each stem after mute and solo. */
-    val gains: List<Float>
-        get() = if (solo.any { it }) List(6) { if (solo[it]) vol[it] else 0f } else List(6) { if (mute[it]) 0f else vol[it] }
-}
-
-@Serializable
-data class Song(
-    val id: String,
-    val name: String,
-    val createdAt: Long,
-    val frames: Int,
-    val peaks: List<Float>,
-    val separated: Boolean = false,
-    val state: MixState = MixState(),
-) {
-    val seconds: Double get() = frames / SAMPLE_RATE.toDouble()
-}
-
-/** Songs on disk: one folder each, with song.json, original.pcm and stem0..5.pcm (16-bit stereo, 44.1 kHz). */
+/** Songs on disk: one folder each, with song.json and the compressed audio (original.yba, stem0..5.yba). */
 object Library {
     val songs = mutableStateListOf<Song>()
     private lateinit var root: File
@@ -67,12 +38,14 @@ object Library {
     }
 
     fun dir(id: String) = File(root, id)
-    fun original(id: String) = File(dir(id), "original.pcm")
-    fun stem(id: String, i: Int) = File(dir(id), "stem$i.pcm")
     fun song(id: String) = songs.firstOrNull { it.id == id }
+
+    /** Folder names in use. */
+    val folders get() = songs.mapNotNull { it.folder }.distinct().sortedWith(LibrarySort.natural)
 
     /** Main thread only. */
     fun save(song: Song) {
+        dir(song.id).mkdirs()
         val tmp = File(dir(song.id), "song.json.tmp")
         tmp.writeText(json.encodeToString(Song.serializer(), song))
         tmp.renameTo(File(dir(song.id), "song.json"))
@@ -84,36 +57,63 @@ object Library {
 
     fun delete(id: String) {
         dir(id).deleteRecursively()
+        PcmCache.forget(id)
         songs.removeAll { it.id == id }
+    }
+
+    /** Removes the stems but keeps the song and everything you added to it. */
+    fun removeStems(id: String) {
+        dir(id).listFiles().orEmpty().filter { it.name.startsWith("stem") }.forEach { it.delete() }
+        PcmCache.forget(id)
+        edit(id) { it.copy(separated = false) }
+    }
+
+    /** Songs from version 0.1 are stored uncompressed. */
+    fun isRaw(id: String) = dir(id).listFiles().orEmpty().any { it.extension == "pcm" }
+
+    fun compress(id: String) {
+        val names = dir(id).listFiles().orEmpty().filter { it.extension == "pcm" }.map { it.nameWithoutExtension }
+        PcmCache.store(id, names)
+        for (n in names) File(dir(id), "$n.pcm").renameTo(File(PcmCache.dir(id), "$n.pcm"))
     }
 
     /** Decodes a music file into a new song. Runs on a background thread. The caller saves the result. */
     fun import(context: Context, uri: Uri, onProgress: (Float) -> Unit): Song {
-        val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Song"
-        return create(name.substringBeforeLast('.').ifBlank { "Song" }) { out -> decode(context, uri, out, onProgress) }
+        val file = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }?.substringBeforeLast('.')
+        fun tag(key: Int) = runCatching {
+            val m = MediaMetadataRetriever()
+            try { m.setDataSource(context, uri); m.extractMetadata(key)?.trim()?.ifEmpty { null } } finally { m.release() }
+        }.getOrNull()
+        val name = tag(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: file?.ifBlank { null } ?: "Song"
+        return create(name, tag(MediaMetadataRetriever.METADATA_KEY_ARTIST)) { out -> decode(context, uri, out, onProgress) }
     }
 
-    fun testTune(): Song = create("Test tune") { out ->
+    fun testTune(): Song = create("Test tune", null) { out ->
         val (l, r) = TestTune.render()
         out.write(l, r, l.size)
     }
 
-    private fun create(name: String, fill: (PcmWriter) -> Unit): Song {
+    fun create(name: String, artist: String?, fill: (PcmWriter) -> Unit): Song {
         val id = UUID.randomUUID().toString()
         dir(id).mkdirs()
         try {
-            PcmWriter(original(id)).use(fill)
-            val src = PcmFile(original(id))
+            val pcm = File(PcmCache.dir(id), "original.pcm")
+            PcmWriter(pcm).use(fill)
+            val src = PcmFile(pcm)
             require(src.frames > SAMPLE_RATE / 2) { "that file has no usable audio in it" }
-            return Song(id, name, System.currentTimeMillis(), src.frames, peaks(src))
+            PcmCache.store(id, listOf("original"))
+            val tempo = BeatTracker.estimate(src)
+            return Song(id, name, System.currentTimeMillis(), src.frames, peaks(src), artist = artist,
+                bpm = tempo?.bpm, beatOffset = tempo?.offset ?: 0, tempoSource = tempo?.let { TempoSource.MIX })
         } catch (e: Throwable) {
             dir(id).deleteRecursively()
+            PcmCache.forget(id)
             throw e
         }
     }
 
-    private fun peaks(src: PcmFile, count: Int = 400): List<Float> {
+    fun peaks(src: PcmSource, count: Int = 400): List<Float> {
         val step = max(1, src.frames / count)
         val l = FloatArray(step)
         val r = FloatArray(step)

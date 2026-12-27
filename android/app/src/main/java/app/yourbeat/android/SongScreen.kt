@@ -1,20 +1,22 @@
 package app.yourbeat.android
 
-import android.app.Activity
-import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -35,152 +38,390 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/** What the parts of the song screen need: the song as it is now, its player, and a way to change it. */
+class Session(val id: String, val player: Player) {
+    val song: Song get() = Library.song(id) ?: gone
+    private val gone = Library.song(id)!!      // for the moment between deleting a song and leaving its screen
+
+    /** The position to show, updated while playing. Read it as late as possible, so little has to be redrawn. */
+    val frame = mutableIntStateOf(0)
+
+    fun edit(change: (Song) -> Song) = Library.edit(id, change)
+    fun mix(change: (MixState) -> MixState) = edit { it.copy(state = change(it.state)) }
+    fun countIn() = song.run { if (state.countIn > 0) CountIn(state.countIn, bpm ?: 100.0, beatsPerBar) else null }
+    fun loop(range: IntRange) { mix { it.copy(loopA = range.first, loopB = range.last + 1, loopOn = true) }; player.seek(range.first) }
+}
 
 @Composable
 fun SongScreen(song: Song, onBack: () -> Unit, onSplit: (SplitModel) -> Unit) {
     val context = LocalContext.current
-    val splitting = SplitJob.running?.takeIf { it.songId == song.id }
-    val player = remember(song.id, song.separated) {
-        Player(context, if (song.separated) List(6) { Library.stem(song.id, it) } else listOf(Library.original(song.id)))
+    val version = SongJobs.versions[song.id] ?: 0
+    var session by remember(song.id) { mutableStateOf<Session?>(null) }
+    var failed by remember(song.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(song.id) { Library.edit(song.id) { it.copy(lastOpened = System.currentTimeMillis()) } }
+    // the recording, or its stems once it's split; loaded again after another split
+    LaunchedEffect(song.id, song.separated, version) {
+        failed = null
+        try {
+            val tracks = withContext(Dispatchers.IO) { PcmCache.open(song) }
+            session?.player?.let { NowPlaying.detach(it); it.release() }
+            val p = Player(context, tracks).apply { title = song.name }
+            NowPlaying.attach(context, p)
+            session = Session(song.id, p)
+            if (song.bpm == null && song.tempoSource == null) SongJobs.findTempo(song.id)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) { failed = "This song's audio couldn't be opened: ${e.message}" }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    DisposableEffect(song.id) { onDispose { session?.player?.let { NowPlaying.detach(it); it.release() } } }
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar(song.name, onBack)
+        val s = session
+        if (s == null) Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+            failed?.let { Text(it) } ?: Busy("Opening the song…")
+        } else SongBody(s, song, onBack, onSplit)
+    }
+    SongJobs.problems[song.id]?.let { Message(it) { SongJobs.problems.remove(song.id) } }
+}
+
+@Composable
+private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (SplitModel) -> Unit) {
+    val player = s.player
     val st = song.state
+    val splitting = SplitJob.running?.takeIf { it.songId == song.id }
     LaunchedEffect(player, st) {
         player.setGains(st.gains)
         player.setSpeedAndKey(st.tempo, st.semis)
-        player.setLoop(st.loopA, st.loopB, st.loopOn)
+        player.setLoop(st.loop)
     }
+    LaunchedEffect(player, song.click == null, song.bpm, song.beatOffset, song.beatsPerBar, st.metroOn, st.metroVol) {
+        player.setClick(song.click, if (st.metroOn) st.metroVol else 0f)
+    }
+    LaunchedEffect(player, song.name) { player.title = song.name }
     // splitting needs the processor, so stop the music
     LaunchedEffect(splitting != null) { if (splitting != null) player.pause() }
-
-    val keepOn = player.isPlaying
-    DisposableEffect(keepOn) {
-        val w = (context as Activity).window
-        if (keepOn) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-    }
-    var frame by remember { mutableIntStateOf(0) }
+    if (player.isPlaying && Prefs.keepScreenOn) KeepScreenOn()
     LaunchedEffect(player) {
         while (true) {
             if (player.isPlaying) withFrameNanos { } else delay(50)   // paused: only a seek moves it, so save the battery
-            frame = player.currentFrame
+            s.frame.intValue = player.currentFrame
         }
     }
-
-    fun mix(change: (MixState) -> MixState) = Library.edit(song.id) { it.copy(state = change(it.state)) }
     var message by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 16.dp)) {
-            IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Accent) }
-            Text(song.name, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Waveform(song, frame, player::seek)
-            Row {
-                Text(formatTime(frame / SAMPLE_RATE.toDouble(), true), color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                st.loopA?.let { a ->
-                    Text("A ${formatTime(a / 44100.0)}" + (st.loopB?.let { " – B ${formatTime(it / 44100.0)}" } ?: ""), color = Muted, fontSize = 13.sp)
-                }
-                Text(formatTime(song.seconds), color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f).wrapContentWidth(Alignment.End))
-            }
-            Transport(player, splitting == null, st)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Waveform(song, s.frame, player::seek)
+        song.chords?.takeIf { it.isNotEmpty() }?.let { ChordLane(it, s.frame, st.semis, song.bpm, st.tempo) }
+        PositionRow(s, song)
+        Transport(s, st, splitting == null)
+        song.credit?.let { Note(it) }
 
-            if (splitting != null) Card("Splitting into stems") {
-                val p = splitting.progress
-                if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else LinearProgressIndicator({ p }, Modifier.fillMaxWidth())
-                Text(splitting.text, fontSize = 14.sp)
-                Text("You can switch apps or lock the phone while this runs.", color = Muted, fontSize = 13.sp)
-                SmallButton("Cancel") { SplitJob.cancelled = true }
-            } else {
-                if (song.separated) Mixer(st, ::mix)
-                SplitCard(song, onSplit)
-            }
-
-            Card("Speed and key") {
-                Stepper("Speed", "${(st.tempo * 100).roundToInt()}%", st.tempo, 0.25f..1.5f, 0.05f) { v -> mix { it.copy(tempo = v) } }
-                Stepper("Key", (if (st.semis > 0) "+" else "") + st.semis, st.semis.toFloat(), -12f..12f, 1f) { v -> mix { it.copy(semis = v.roundToInt()) } }
-                Text("Speed keeps the pitch. Key shifts in semitones, for example −1 for half-step-down tuning.", color = Muted, fontSize = 13.sp)
-                SmallButton("Reset speed and key") { mix { it.copy(tempo = 1f, semis = 0) } }
-            }
-            Card("Loop") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallButton("Set A") { val f = player.currentFrame; mix { it.copy(loopA = f, loopB = it.loopB?.takeIf { b -> b > f }) } }
-                    SmallButton("Set B") {
-                        val f = player.currentFrame
-                        val a = st.loopA
-                        if (a == null || f <= a) message = "Set A first, then B later in the song."
-                        else mix { it.copy(loopB = f, loopOn = true) }
-                    }
-                    SmallButton(if (st.loopOn) "Loop on" else "Loop off", on = st.loopOn) {
-                        if (st.loopA == null || st.loopB == null) message = "Set A and B first." else mix { it.copy(loopOn = !it.loopOn) }
-                    }
-                    SmallButton("Clear") { mix { it.copy(loopA = null, loopB = null, loopOn = false) } }
-                }
-            }
+        if (splitting != null) Card("Split into stems") {
+            val p = splitting.progress
+            if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else LinearProgressIndicator({ p }, Modifier.fillMaxWidth())
+            Text(splitting.text, fontSize = 14.sp)
+            Note("You can switch apps or lock the phone while this runs.")
+            SmallButton("Cancel") { SplitJob.cancelled = true }
+        } else {
+            if (song.separated) {
+                Mixer(st, s::mix)
+                ChordsCard(s, song)
+            } else SplitCard(song, onSplit)
         }
+        SpeedKeyCard(st, s::mix)
+        LoopCard(s, song) { message = it }
+        MetronomeCard(s, song) { message = it }
+        MixesCard(s, song)
+        SongCard(s, song, splitting == null, onSplit, onBack)
     }
-    message?.let { AlertDialog({ message = null }, { TextButton({ message = null }) { Text("OK") } }, text = { Text(it) }) }
+    message?.let { Message(it) { message = null } }
 }
 
 @Composable
-private fun SplitCard(song: Song, onSplit: (SplitModel) -> Unit) = Card(if (song.separated) "Split again" else "Split into stems") {
-    var best by remember { mutableStateOf(false) }
-    val model = if (best) SplitModel.BEST else SplitModel.FAST
+private fun PositionRow(s: Session, song: Song) = Row {
+    val st = song.state
+    val counting = s.player.isPlaying && s.frame.intValue >= 0 && s.player.countingIn
+    Text(if (counting) "Count-in…" else formatFrame(s.frame.intValue, true), color = if (counting) AccentText else Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+    st.loopA?.let { a -> Text("A ${formatFrame(a)}" + (st.loopB?.let { " – B ${formatFrame(it)}" } ?: ""), color = Muted, fontSize = 13.sp) }
+    Text(formatTime(song.seconds), color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f).wrapContentWidth(Alignment.End))
+}
+
+@Composable
+private fun SplitCard(song: Song, onSplit: (SplitModel) -> Unit) = Card("Split into stems") {
+    val model = choice(Prefs.splitModel, SplitModel.FAST)
     val no = Device.unsupported
     if (no != null) { Text(no, fontSize = 14.sp); return@Card }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallButton("Faster", on = !best) { best = false }
-        SmallButton("Best quality", on = best) { best = true }
+        for (m in SplitModel.entries) SmallButton(m.label, on = model == m) { Prefs.splitModel = m.name }
     }
-    val ready = ModelStore.ready(model)
-    Text((if (ready) "" else "The first time, YourBeat downloads a 250 MB file for this setting, so use Wi-Fi. ") +
-        "Splitting runs on this phone and can take several minutes.", color = Muted, fontSize = 13.sp)
-    BigButton(if (song.separated) "Split again" else "Split into 6 stems", enabled = SplitJob.running == null) { onSplit(model) }
+    Note((if (ModelStore.ready(model)) "" else "The first time, YourBeat downloads a 250 MB file for this setting, so use Wi-Fi. ") +
+        "Splitting runs on this phone and can take several minutes.")
+    BigButton("Split into 6 stems", enabled = SplitJob.running == null, icon = Glyph.wand) { onSplit(model) }
 }
 
 @Composable
-private fun Transport(player: Player, enabled: Boolean, st: MixState) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-        SmallButton("Start") { player.seek(if (st.loopOn) st.loopA ?: 0 else 0) }
-        SmallButton("−5 s") { player.seek(player.currentFrame - 5 * SAMPLE_RATE) }
-        Box(
-            Modifier.size(80.dp, 64.dp).clip(CircleShape).background(if (enabled) Accent else IdleBar)
-                .clickable(enabled) { if (player.isPlaying) player.pause() else player.play() }
-                .semantics { contentDescription = if (player.isPlaying) "Pause" else "Play" },
-            contentAlignment = Alignment.Center) {
-            if (player.isPlaying) Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                repeat(2) { Box(Modifier.size(8.dp, 26.dp).background(Color.Black, RoundedCornerShape(2.dp))) }
-            } else Icon(Icons.Default.PlayArrow, null, Modifier.size(40.dp), tint = Color.Black)
+private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit) = SmallButton("", icon = icon, label = label, modifier = Modifier.width(48.dp), onClick = onClick)
+
+/** The big play and pause button. */
+@Composable
+fun PlayButton(player: Player, enabled: Boolean = true, color: Color = Accent, countIn: () -> CountIn? = { null }) = Box(
+    Modifier.size(80.dp, 64.dp).clip(CircleShape).background(if (enabled) color else IdleBar)
+        .clickable(enabled) { player.toggle(countIn()) }
+        .semantics { contentDescription = if (player.isPlaying) "Pause" else "Play" },
+    contentAlignment = Alignment.Center) {
+    Icon(if (player.isPlaying) Glyph.pause else Icons.Default.PlayArrow, null, Modifier.size(38.dp), tint = Color.Black)
+}
+
+@Composable
+private fun Transport(s: Session, st: MixState, enabled: Boolean) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        RoundButton(Glyph.toStart, "Back to the start") { s.player.seek(if (st.loopOn) st.loopA ?: 0 else 0) }
+        SmallButton("−5 s", label = "Back 5 seconds") { s.player.skip(-5) }
+        PlayButton(s.player, enabled, countIn = s::countIn)
+        SmallButton("+5 s", label = "Forward 5 seconds") { s.player.skip(5) }
+        SmallButton(if (st.countIn > 0) "${st.countIn} ♩" else "Count", on = st.countIn > 0, label = if (st.countIn > 0) "Count-in on" else "Count-in off") {
+            s.mix { it.copy(countIn = if (it.countIn > 0) 0 else 4) }
         }
-        SmallButton("+5 s") { player.seek(player.currentFrame + 5 * SAMPLE_RATE) }
     }
 }
 
 @Composable
 private fun Mixer(st: MixState, mix: ((MixState) -> MixState) -> Unit) = Card("Mixer") {
+    val none = List(6) { false }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (s in Stem.display) {
             val i = s.ordinal
             val off = st.gains[i] == 0f
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Toggle("S", st.solo[i], Color(0xFFFECA57), "Solo ${s.label}") { mix { it.copy(solo = it.solo.with(i, !it.solo[i])) } }
+                Toggle("S", st.solo[i], Yellow, "Solo ${s.label}") { mix { it.copy(solo = it.solo.with(i, !it.solo[i])) } }
                 Text("${(st.vol[i] * 100).roundToInt()}", color = Muted, fontSize = 12.sp)
                 Fader(s.label, st.vol[i], Color(s.color), off) { v -> mix { it.copy(vol = it.vol.with(i, v)) } }
                 Text(s.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.alpha(if (off) 0.45f else 1f))
-                Toggle("M", st.mute[i], Color(0xFFFF6B6B), "Mute ${s.label}") { mix { it.copy(mute = it.mute.with(i, !it.mute[i])) } }
+                Toggle("M", st.mute[i], Red, "Mute ${s.label}") { mix { it.copy(mute = it.mute.with(i, !it.mute[i])) } }
             }
         }
     }
-    Text("S plays only the soloed parts. M mutes a part. Double-tap a fader to reset it to 100.", color = Muted, fontSize = 13.sp)
-    SmallButton("Reset") { mix { it.copy(vol = List(6) { 1f }, mute = List(6) { false }, solo = List(6) { false }) } }
+    Note("S plays only the soloed parts. M mutes a part. Double-tap a fader to reset it to 100.")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Picker("Play along", Stem.display.map { it to "Mute ${it.label.lowercase()}" }, null) { s -> mix { it.copy(solo = none, mute = none.with(s.ordinal, true)) } }
+        Picker("Isolate", Stem.display.map { it to "Only ${it.label.lowercase()}" }, null) { s -> mix { it.copy(mute = none, solo = none.with(s.ordinal, true)) } }
+        SmallButton("Reset") { mix { it.copy(vol = List(6) { 1f }, mute = none, solo = none) } }
+    }
+}
+
+@Composable
+private fun SpeedKeyCard(st: MixState, mix: ((MixState) -> MixState) -> Unit) = Card("Speed and key") {
+    Stepper("Speed", "${(st.tempo * 100).roundToInt()}%", st.tempo, 0.25f..1.5f, 0.05f) { v -> mix { it.copy(tempo = v) } }
+    Stepper("Key", (if (st.semis > 0) "+" else "") + st.semis, st.semis.toFloat(), -12f..12f, 1f) { v -> mix { it.copy(semis = v.roundToInt()) } }
+    Note("Speed keeps the pitch. Key shifts in semitones, for example −1 for half-step-down tuning.")
+    SmallButton("Reset speed and key") { mix { it.copy(tempo = 1f, semis = 0) } }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LoopCard(s: Session, song: Song, say: (String) -> Unit) = Card("Loop and markers") {
+    val st = song.state
+    var naming by remember { mutableStateOf<Int?>(null) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallButton("Set A") { val f = s.player.currentFrame; s.mix { it.copy(loopA = f, loopB = it.loopB?.takeIf { b -> b > f }) } }
+        SmallButton("Set B") {
+            val f = s.player.currentFrame
+            val a = st.loopA
+            if (a == null || f <= a) say("Set A first, then B later in the song.") else s.mix { it.copy(loopB = f, loopOn = true) }
+        }
+        SmallButton(if (st.loopOn) "Loop on" else "Loop off", on = st.loopOn) {
+            if (st.loopA == null || st.loopB == null) say("Set A and B first.") else s.mix { it.copy(loopOn = !it.loopOn) }
+        }
+        SmallButton("Clear") { s.mix { it.copy(loopA = null, loopB = null, loopOn = false) } }
+        SmallButton("Marker here", icon = Icons.Default.Add) { naming = s.player.currentFrame }
+    }
+    song.markers.forEachIndexed { k, m ->
+        HorizontalDivider(color = PanelEdge)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(formatFrame(m.frame), color = Muted, fontSize = 13.sp, modifier = Modifier.width(38.dp))
+            Text(m.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            SmallButton("Go") { s.player.seek(m.frame) }
+            SmallButton("Loop") { s.loop(m.frame until (song.markers.getOrNull(k + 1)?.frame ?: song.frames)) }
+            RoundButton(Icons.Default.Close, "Remove marker ${m.label}") { s.edit { it.copy(markers = it.markers - m) } }
+        }
+    }
+    naming?.let { f ->
+        AskText("Add marker", "", "Verse, Chorus, Solo…", "Add", { naming = null }) { n ->
+            s.edit { it.copy(markers = (it.markers + Marker(f, n)).sortedBy(Marker::frame)) }
+            naming = null
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MetronomeCard(s: Session, song: Song, say: (String) -> Unit) = Card("Metronome and count-in") {
+    val st = song.state
+    val taps = remember { TapTempo() }
+    fun setTempo(bpm: Double?) = s.edit { it.copy(bpm = bpm, tempoSource = TempoSource.YOU) }
+    val bpm = song.bpm
+    fun shown(v: Double?) = v?.let { "%.1f".format(it).removeSuffix(".0") }.orEmpty()
+    var typed by remember(bpm) { mutableStateOf(shown(bpm)) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        SmallButton(if (st.metroOn) "Click on" else "Click off", on = st.metroOn, icon = Glyph.metronome) {
+            if (bpm == null) say("Set the tempo first: type it or tap along.") else s.mix { it.copy(metroOn = !it.metroOn) }
+        }
+        Field(typed, "BPM", Modifier.width(96.dp), keyboard = KeyboardOptions(keyboardType = KeyboardType.Decimal)) { t ->
+            typed = t
+            t.replace(',', '.').toDoubleOrNull()?.takeIf { it in 30.0..300.0 }?.let { v -> if (shown(v) != shown(bpm)) setTempo(v) }
+        }
+        Text("BPM", color = Muted)
+        SmallButton("Tap") { taps.tap(System.currentTimeMillis())?.let { v -> setTempo((v / (if (s.player.isPlaying) st.tempo else 1f) * 10).roundToInt() / 10.0) } }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallButton("Beat 1 is now") {
+            if (bpm == null) say("Set the tempo first.") else { val f = s.player.audibleFrame; s.edit { it.copy(beatOffset = f) } }
+        }
+        Picker("${song.beatsPerBar} / bar", listOf(2, 3, 4, 5, 6, 7, 12).map { it to "$it beats per bar" }, song.beatsPerBar) { v -> s.edit { it.copy(beatsPerBar = v) } }
+        Picker(if (st.countIn == 0) "No count-in" else "Count-in ${st.countIn}", listOf(0 to "No count-in", 2 to "Count-in 2", 4 to "Count-in 4", 8 to "Count-in 8"), st.countIn) { v -> s.mix { it.copy(countIn = v) } }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Click volume", fontSize = 14.sp)
+        Spacer(Modifier.width(10.dp))
+        Slider(st.metroVol, { v -> s.mix { it.copy(metroVol = v) } }, Modifier.weight(1f).semantics { contentDescription = "Click volume" })
+    }
+    if (song.id in SongJobs.tempo) Busy("Finding the tempo…")
+    else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallButton("Detect tempo") { SongJobs.findTempo(song.id) }
+        if (bpm != null) {
+            // detection can land on double or half the felt tempo; one tap fixes it
+            SmallButton("½×", enabled = bpm / 2 >= 30, label = "Half the tempo") { setTempo(bpm / 2) }
+            SmallButton("2×", enabled = bpm * 2 <= 300, label = "Double the tempo") { setTempo(bpm * 2) }
+        }
+    }
+    val from = if (bpm == null) "" else when (song.tempoSource) {
+        TempoSource.DRUMS -> "Tempo detected from the drums. "
+        TempoSource.MIX -> "Tempo detected from the song. Splitting refines it using the drums. "
+        TempoSource.YOU -> "Tempo set by you. "
+        null -> ""
+    }
+    Note(from + "If the click feels twice as fast or slow as the song, tap ½× or 2×. Tap along to set the tempo, and press “Beat 1 is now” on a downbeat while playing to line up the click.")
+}
+
+@Composable
+private fun MixesCard(s: Session, song: Song) = Card("Saved mixes") {
+    var name by remember { mutableStateOf("") }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Field(name, "Name, e.g. Drums out, 80%", Modifier.weight(1f)) { name = it }
+        SmallButton("Save") {
+            s.edit { it.copy(mixes = it.mixes + SavedMix(name.trim().ifEmpty { "Mix ${it.mixes.size + 1}" }, it.state)) }
+            name = ""
+        }
+    }
+    Note("Your faders, speed, key and loop are kept automatically, so the song opens as you left it. Save a mix to switch back to it with one tap. It also remembers the A-B loop, click and count-in.")
+    for (m in song.mixes) {
+        HorizontalDivider(color = PanelEdge)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).clickable(onClickLabel = "Use this mix") { s.mix { m.applyTo(it, song.bpm != null) } }.padding(vertical = 4.dp)) {
+                Text(m.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(m.summary(), color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            RoundButton(Icons.Default.Close, "Remove mix ${m.name}") { s.edit { it.copy(mixes = it.mixes - m) } }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SongCard(s: Session, song: Song, free: Boolean, onSplit: (SplitModel) -> Unit, onBack: () -> Unit) = Card("Song") {
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var again by remember { mutableStateOf(false) }
+    PlaybackOptions()
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallButton("Rename") { renaming = true }
+        if (song.separated && free) SmallButton("Split again", enabled = SplitJob.running == null) { again = true }
+        if (free) SmallButton("Delete song", icon = Icons.Default.Delete) { deleting = true }
+    }
+    if (renaming) AskText("Rename song", song.name, "Name", "Save", { renaming = false }) { n -> s.edit { it.copy(name = n) }; renaming = false }
+    if (deleting) Confirm("Delete “${song.name}”?", "This removes the song, its stems, lyrics, chords and scores from this phone.", "Delete", { deleting = false }) {
+        s.player.pause()
+        onBack()
+        Library.delete(song.id)
+    }
+    if (again) AlertDialog({ again = false },
+        confirmButton = { TextButton({ again = false; onSplit(choice(Prefs.splitModel, SplitModel.FAST)) }) { Text("Split again", fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton({ again = false }) { Text("Cancel") } },
+        title = { Text("Split this song again?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("This replaces the stems and works out the chords again. It can take several minutes.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (m in SplitModel.entries) SmallButton(m.label, on = Prefs.splitModel == m.name) { Prefs.splitModel = m.name }
+                }
+            }
+        })
+}
+
+/** Under the waveform: the chord playing now, large, and the next ones coming up. */
+@Composable
+fun ChordLane(chords: List<ChordEvent>, frame: State<Int>, semis: Int, bpm: Double?, speed: Float) {
+    val now by remember(chords) { derivedStateOf { max(0, chords.indexOfLast { it.frame <= frame.value }) } }
+    fun label(name: String) = if (name == "N") "–" else ChordDetector.transpose(name, semis)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Violet.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(label(chords[now].name), Modifier.widthIn(min = 70.dp), color = if (Theme.light) Color(0xFF6C5CE7) else Violet, fontWeight = FontWeight.Black, fontSize = 30.sp)
+        chords.drop(now + 1).take(3).forEachIndexed { k, c ->
+            Column {
+                Text(label(c.name), Modifier.alpha(if (k == 0) 0.9f else 0.5f), fontWeight = FontWeight.Bold)
+                if (k == 0) Countdown(c.frame, frame, bpm, speed)
+            }
+        }
+    }
+}
+
+/** Beats (or seconds) until the next chord, at the current speed. */
+@Composable
+private fun Countdown(to: Int, frame: State<Int>, bpm: Double?, speed: Float) {
+    val text by remember(to, bpm, speed) { derivedStateOf {
+        val sec = max(0.0, (to - frame.value) / SAMPLE_RATE.toDouble())
+        if (bpm != null) max(1, (sec * bpm / 60).roundToInt()).let { "in $it beat" + if (it == 1) "" else "s" } else "in %.1f s".format(sec / speed)
+    } }
+    Text(text, color = Muted, fontSize = 11.sp)
+}
+
+/** The whole chord chart, folded away until you open it. Tap a chord to jump there. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChordsCard(s: Session, song: Song) {
+    val finding = song.id in SongJobs.chords
+    val chords = song.chords.orEmpty().filter { it.name != "N" }
+    val chart = !finding && chords.isNotEmpty()
+    Card("Chords", if (chart) Prefs.chordsOpen else null, { Prefs.chordsOpen = !Prefs.chordsOpen }) {
+        if (finding) Busy("Listening to the guitar, piano and bass for chords…")
+        else if (chart) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (c in chords) Column(
+                    Modifier.width(58.dp).clip(RoundedCornerShape(8.dp)).background(Well).clickable { s.player.seek(c.frame) }.padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(ChordDetector.transpose(c.name, song.state.semis), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(formatFrame(c.frame), color = Muted, fontSize = 11.sp)
+                }
+            }
+            Note("Found from the stems. Chords follow the Key setting. Tap one to jump there.")
+            SmallButton("Find again") { SongJobs.findChords(song.id) }
+        } else {
+            Note("YourBeat can work out the chords from the guitar, piano and bass parts.")
+            SmallButton("Find chords", on = true, icon = Glyph.keys) { SongJobs.findChords(song.id) }
+        }
+    }
 }
 
 private fun <T> List<T>.with(i: Int, v: T) = toMutableList().also { it[i] = v }
@@ -190,7 +431,7 @@ private fun Toggle(text: String, on: Boolean, color: Color, label: String, onCli
     Box(
         Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(8.dp)).background(if (on) color else Well)
             .clickable(onClick = onClick).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center) { Text(text, fontWeight = FontWeight.Bold, color = if (on) Color.Black else Color.White) }
+        contentAlignment = Alignment.Center) { Text(text, fontWeight = FontWeight.Bold, color = if (on) Color.Black else Ink) }
 }
 
 @Composable
@@ -239,7 +480,7 @@ private fun Stepper(label: String, shown: String, value: Float, range: ClosedFlo
 }
 
 @Composable
-private fun Waveform(song: Song, frame: Int, onSeek: (Int) -> Unit) {
+private fun Waveform(song: Song, frame: State<Int>, onSeek: (Int) -> Unit) {
     val seek by rememberUpdatedState(onSeek)
     Canvas(
         Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(12.dp)).background(Well)
@@ -247,7 +488,7 @@ private fun Waveform(song: Song, frame: Int, onSeek: (Int) -> Unit) {
             .pointerInput(song.id) { detectTapGestures { seek((it.x / size.width * song.frames).toInt()) } }
             .pointerInput(song.id) { detectHorizontalDragGestures { p, _ -> p.consume(); seek((p.position.x / size.width * song.frames).toInt()) } }) {
         val n = song.peaks.size
-        val at = frame / song.frames.toFloat() * size.width
+        val at = frame.value / song.frames.toFloat() * size.width
         val bar = size.width / n
         song.peaks.forEachIndexed { i, p ->
             val h = (p * size.height * 0.92f).coerceAtLeast(2f)
@@ -258,8 +499,9 @@ private fun Waveform(song: Song, frame: Int, onSeek: (Int) -> Unit) {
         if (a != null) {
             val xa = a / song.frames.toFloat() * size.width
             val xb = (b ?: a) / song.frames.toFloat() * size.width
-            drawRect(Color(0xFFFECA57).copy(alpha = if (song.state.loopOn) 0.25f else 0.1f), Offset(xa, 0f), Size((xb - xa).coerceAtLeast(3f), size.height))
+            drawRect(Yellow.copy(alpha = if (song.state.loopOn) 0.25f else 0.1f), Offset(xa, 0f), Size((xb - xa).coerceAtLeast(3f), size.height))
         }
-        drawRect(Color.White, Offset(at, 0f), Size(2.dp.toPx(), size.height))
+        for (m in song.markers) drawRect(Color(0xFFFFD27A), Offset(m.frame / song.frames.toFloat() * size.width, 0f), Size(2.dp.toPx(), 12.dp.toPx()))
+        drawRect(Ink, Offset(at, 0f), Size(2.dp.toPx(), size.height))
     }
 }
