@@ -72,7 +72,8 @@ class AppTest {
             tap(By.desc("Mute Drums"))
             assertEquals(0f, Library.song(song.id)!!.state.gains[Stem.DRUMS.ordinal])
             tap(By.desc("Play"))
-            await(By.textStartsWith("0:02"))
+            // any position from 2 s on: the screen is only checked about once a second
+            await(By.text(java.util.regex.Pattern.compile("0:(0[2-9]|[12]\\d)\\.\\d")))
             shot("4-mixer")
             tap(By.desc("Pause"))
         }
