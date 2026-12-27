@@ -42,10 +42,10 @@ class AppTest {
         Thread.sleep(300)
     }
 
-    /** Scrolls down, then back up, until it's on screen. */
-    private fun scrollTo(what: BySelector) {
+    /** Scrolls down and then back up until it's on screen, or the other way around if it's [above]. */
+    private fun scrollTo(what: BySelector, above: Boolean = false) {
         val log = StringBuilder()
-        for (by in List(14) { -0.4 } + List(16) { 0.4 }) {
+        for (by in if (above) List(14) { 0.4 } + List(16) { -0.4 } else List(14) { -0.4 } + List(16) { 0.4 }) {
             val t0 = System.nanoTime()
             if (phone.hasObject(what)) return
             val t1 = System.nanoTime()
@@ -117,6 +117,7 @@ class AppTest {
             scrollTo(By.desc("Mute Drums"))
             tap(By.desc("Mute Drums"))
             assertEquals(0f, Library.song(song.id)!!.state.gains[Stem.DRUMS.ordinal])
+            scrollTo(By.desc("Play"), above = true)
             tap(By.desc("Play"))
             // any position from 2 s on: the screen is only checked about once a second
             await(By.text(java.util.regex.Pattern.compile("0:(0[2-9]|[12]\\d)\\.\\d")))
@@ -248,7 +249,7 @@ class AppTest {
         val wav = java.net.URL("https://github.com/thaglen/yourbeat/releases/download/whisper-v1/whisper_test.wav").readBytes()
         val speech = ByteBuffer.wrap(wav, 44, wav.size - 44).slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val lead = 4 * SAMPLE_RATE
-        val frames = lead + (speech.remaining().toLong() * SAMPLE_RATE / 16_000).toInt() + 2 * SAMPLE_RATE
+        val frames = lead + (speech.remaining().toLong() * SAMPLE_RATE / 16_000).toInt() + 30 * SAMPLE_RATE      // long enough that it doesn't end during a slow test
         Library.dir(id).mkdirs()
         for (name in listOf("original") + List(6) { "stem$it" }) PcmWriter(PcmCache.dir(id).resolve("$name.pcm")).use { w ->
             for (i in 0 until frames) {
@@ -292,7 +293,7 @@ class AppTest {
                 inst.runOnMainSync { NowPlaying.player!!.seek(lead + 2 * SAMPLE_RATE) }
                 shot("11-karaoke")
                 tap(By.desc("Close karaoke"))
-                scrollTo(By.text("Beat mode"))
+                scrollTo(By.text("Beat mode"), above = true)
                 tap(By.text("Beat mode"))
                 await(By.text("Drums hits ▾"))
                 inst.runOnMainSync { NowPlaying.player!!.play() }
