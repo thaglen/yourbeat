@@ -119,13 +119,25 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
         }
     }
     var message by remember { mutableStateOf<String?>(null) }
+    var stage by remember { mutableStateOf<Stages?>(null) }
+    val scroll = rememberScrollState()
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(bottom = 24.dp),
+    when (stage) {
+        Stages.KARAOKE -> FullScreen({ stage = null }) { KaraokeScreen(s, s.song) { stage = null } }
+        Stages.BEAT -> FullScreen({ stage = null }) { BeatScreen(s, s.song) { stage = null } }
+        null -> {}
+    }
+    if (stage != null) return       // nothing here is visible, so don't redraw it
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 14.dp).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Waveform(song, s.frame, player::seek)
         song.chords?.takeIf { it.isNotEmpty() }?.let { ChordLane(it, s.frame, st.semis, song.bpm, st.tempo) }
         PositionRow(s, song)
         Transport(s, st, splitting == null)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Karaoke", modifier = Modifier.weight(1f), icon = Glyph.mic) { stage = Stages.KARAOKE }
+            SmallButton("Beat mode", modifier = Modifier.weight(1f), icon = Glyph.metronome) { stage = Stages.BEAT }
+        }
         song.credit?.let { Note(it) }
 
         if (splitting != null) Card("Split into stems") {
@@ -140,6 +152,7 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
                 ChordsCard(s, song)
             } else SplitCard(song, onSplit)
         }
+        LyricsCard(s, song) { stage = Stages.KARAOKE }
         SpeedKeyCard(st, s::mix)
         LoopCard(s, song) { message = it }
         MetronomeCard(s, song) { message = it }
@@ -148,6 +161,9 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
     }
     message?.let { Message(it) { message = null } }
 }
+
+/** The full-screen views of a song. */
+private enum class Stages { KARAOKE, BEAT }
 
 @Composable
 private fun PositionRow(s: Session, song: Song) = Row {
@@ -424,7 +440,7 @@ private fun ChordsCard(s: Session, song: Song) {
     }
 }
 
-private fun <T> List<T>.with(i: Int, v: T) = toMutableList().also { it[i] = v }
+internal fun <T> List<T>.with(i: Int, v: T) = toMutableList().also { it[i] = v }
 
 @Composable
 private fun Toggle(text: String, on: Boolean, color: Color, label: String, onClick: () -> Unit) {

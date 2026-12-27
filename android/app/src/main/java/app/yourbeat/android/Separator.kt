@@ -15,27 +15,53 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 import kotlin.math.max
 
+/** A model file that the app downloads once. */
+interface Download {
+    val file: String
+    val url: String
+    val size: Long
+    val sha256: String
+}
+
 /** The same separation models as the iPhone app (tools/export_models.py, release models-v1). */
-enum class SplitModel(val label: String, val file: String, val segment: Int, val size: Long, val sha256: String) {
+enum class SplitModel(val label: String, override val file: String, val segment: Int, override val size: Long, override val sha256: String) : Download {
     FAST("Faster", "htdemucs_6s_seg3p9.onnx", 171_990, 251_447_651,
         "c53e70ba951800355169e47c1de2410f0edb3d77cf1c3ca0fd60b480f2337f51"),
     BEST("Best quality", "htdemucs_6s_seg7p8.onnx", 343_980, 258_216_155,
         "e0855ac587a0011e454ab4a01031e6848661af2f535bd1e16bf669b97f81b2b9");
 
-    val url get() = "https://github.com/thaglen/yourbeat/releases/download/models-v1/$file"
+    override val url get() = "https://github.com/thaglen/yourbeat/releases/download/models-v1/$file"
+}
+
+/** Whisper for writing lyrics, as in the iPhone app (tools/export_whisper.py, release whisper-v1). */
+enum class LyricsFile(override val file: String, override val size: Long, override val sha256: String) : Download {
+    ENCODER("whisper_encoder.onnx", 674_204_553, "187c2ccc74c728fd8593afb6d9aa194dae910420262de11333de1f6e061b935a"),
+    DECODER("whisper_decoder.onnx", 227_468_917, "ee55e186edbf7b27489306f2d4dd5bb27446540aee08c5eb72c5dcc93ac90094"),
+    MEL("whisper_mel.bin", 102_912, "aaac37f621282123f884373225515a47f119d6635d1fecd7fd78700fd961ae1c"),
+    VOCAB("whisper_vocab.bin", 410_789, "4423bf632b86aead88c2a521a49bff5d773c1ea63b114d3907eea5e648659f5d"),
+    CONFIG("whisper_config.json", 974, "e81b1574213aff77aab8bfd07c088f6cc2c2d88ef8fe712be0eb5f78a1d70a9d");
+
+    override val url get() = "https://github.com/thaglen/yourbeat/releases/download/whisper-v1/$file"
+
+    companion object { val MB = (entries.sumOf { it.size } / 1_000_000).toInt() }
 }
 
 object ModelStore {
     lateinit var dir: File
 
-    fun file(m: SplitModel) = File(dir, m.file)
-    fun ready(m: SplitModel) = file(m).length() == m.size
+    fun file(m: Download) = File(dir, m.file)
+    fun ready(m: Download) = file(m).length() == m.size
+    private fun part(m: Download) = File(dir, m.file + ".part")
+
+    /** Space used by these models, including unfinished downloads. */
+    fun size(all: List<Download>) = all.sumOf { file(it).length() + part(it).length() }
+    fun remove(all: List<Download>) = all.forEach { file(it).delete(); part(it).delete() }
 
     /** Downloads the model, continuing where an interrupted download stopped. */
-    fun ensure(m: SplitModel, onProgress: (Float) -> Unit, cancelled: () -> Boolean) {
+    fun ensure(m: Download, onProgress: (Float) -> Unit, cancelled: () -> Boolean) {
         if (ready(m)) return
         dir.mkdirs()
-        val part = File(dir, m.file + ".part")
+        val part = part(m)
         var attempt = 0
         while (part.length() < m.size) {
             if (cancelled()) return
@@ -63,7 +89,7 @@ object ModelStore {
         }
     }
 
-    private fun fetch(m: SplitModel, part: File, onProgress: (Float) -> Unit, cancelled: () -> Boolean) {
+    private fun fetch(m: Download, part: File, onProgress: (Float) -> Unit, cancelled: () -> Boolean) {
         val have = part.length()
         val c = URL(m.url).openConnection() as HttpURLConnection
         c.connectTimeout = 20_000

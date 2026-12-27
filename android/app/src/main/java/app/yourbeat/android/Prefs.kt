@@ -48,6 +48,10 @@ object Prefs {
     var phoneTested by Setting(false)
     var chordsOpen by Setting(false)
     var playerName by Setting("")
+    var lyricsOffered by Setting(false)
+    var karaokeText by Setting(34)
+    var beatLane by Setting(Stem.DRUMS.ordinal)
+    var beatFlash by Setting(true)
 }
 
 inline fun <reified T : Enum<T>> choice(name: String, default: T): T = enumValues<T>().firstOrNull { it.name == name } ?: default

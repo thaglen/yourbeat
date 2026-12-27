@@ -46,7 +46,10 @@ class MainActivity : ComponentActivity() {
                 surfaceContainer = Panel, onSurface = Ink, onSurfaceVariant = Muted, secondaryContainer = Well, surfaceVariant = Well,
                 surfaceContainerHighest = Well, outline = PanelEdge)) {
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(StageTop, Stage)))) {
-                    CompositionLocalProvider(LocalContentColor provides Ink) { Root() }
+                    CompositionLocalProvider(LocalContentColor provides Ink) {
+                        Root()
+                        for (layer in Overlays.shown) key(layer) { layer() }
+                    }
                 }
             }
         }
@@ -73,7 +76,6 @@ private fun Root() {
 
     BackHandler(routes.size > 1) { back() }
     val route = routes.last()
-    // full-screen stages draw behind the system bars themselves
     Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Box(Modifier.widthIn(max = 900.dp).fillMaxSize()) {
             keep.SaveableStateProvider(route) {

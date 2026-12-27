@@ -198,6 +198,68 @@ class AppTest {
         dir.deleteRecursively()
     }
 
+    /** The lyrics model, from its download to synced lines, on a song whose vocals are a spoken sentence. Then the full-screen views. */
+    @Test fun writesLyrics() {
+        val id = "lyrics-test"
+        val wav = java.net.URL("https://github.com/thaglen/yourbeat/releases/download/whisper-v1/whisper_test.wav").readBytes()
+        val speech = ByteBuffer.wrap(wav, 44, wav.size - 44).slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val lead = 4 * SAMPLE_RATE
+        val frames = lead + (speech.remaining().toLong() * SAMPLE_RATE / 16_000).toInt() + 2 * SAMPLE_RATE
+        Library.dir(id).mkdirs()
+        for (name in listOf("original") + List(6) { "stem$it" }) PcmWriter(PcmCache.dir(id).resolve("$name.pcm")).use { w ->
+            for (i in 0 until frames) {
+                val at = (i - lead).toLong() * 16_000 / SAMPLE_RATE
+                val beat = i % (SAMPLE_RATE / 2)
+                val v = when (name) {
+                    "stem${Stem.VOCALS.ordinal}" -> if (i >= lead && at < speech.limit()) speech.get(at.toInt()) / 32768f else 0f
+                    "stem${Stem.DRUMS.ordinal}" -> (0.5 * sin(beat * 0.03) * Math.exp(-beat / 2000.0)).toFloat()
+                    else -> 0f
+                }
+                w.put(v, v)
+            }
+        }
+        val chords = listOf("C", "Am", "F", "G").mapIndexed { k, c -> ChordEvent(k * 2 * SAMPLE_RATE, c) }
+        inst.runOnMainSync {
+            Library.save(Song(id, "Lyrics test", System.currentTimeMillis(), frames, List(400) { 0.5f }, separated = true, bpm = 120.0, chords = chords,
+                tempoSource = TempoSource.YOU, markers = listOf(Marker(0, "Intro"))))
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                tap(By.text("Lyrics test"))
+                scrollTo(By.text("Write from vocals"))
+                tap(By.text("Write from vocals"))
+                await(By.text("Download the lyrics model?"))
+                val start = System.nanoTime()
+                val peak = PeakSampler()
+                tap(By.text("Download and write"))
+                await(By.textContains("Cancel"))
+                await(By.text("Karaoke: full screen"), 600)
+                peak.stop()
+                val song = Library.song(id)!!
+                android.util.Log.i("YourBeatTest", "lyrics in ${(System.nanoTime() - start) / 1_000_000_000} s, peak ${peak.mb} MB: ${song.lyrics} ${song.lyricTimes}")
+                assertTrue(song.lyrics!!, song.lyrics!!.contains("glad to welcome", ignoreCase = true))
+                assertEquals(4.0, song.lyricTimes!!.first() / SAMPLE_RATE.toDouble(), 1.0)
+                shot("9-lyrics")
+                tap(By.text("Edit"))
+                await(By.text("Edit lyrics"))
+                shot("10-edit-lyrics")
+                tap(By.desc("Back"))
+                tap(By.text("Karaoke: full screen"))
+                inst.runOnMainSync { NowPlaying.player!!.seek(lead + 2 * SAMPLE_RATE) }
+                shot("11-karaoke")
+                tap(By.desc("Close karaoke"))
+                repeat(3) { phone.swipe(phone.displayWidth / 2, phone.displayHeight * 3 / 10, phone.displayWidth / 2, phone.displayHeight * 9 / 10, 10) }
+                tap(By.text("Beat mode"))
+                await(By.text("Drums hits ▾"))
+                inst.runOnMainSync { NowPlaying.player!!.play() }
+                Thread.sleep(2000)
+                shot("12-beat")
+                phone.pressBack()
+                await(By.text("Karaoke"))
+            }
+        } finally { inst.runOnMainSync { Library.delete(id) } }
+    }
+
     /** The song list with a few made-up songs, the settings and the light theme. */
     @Test fun looksRight() {
         val ids = List(4) { "demo-$it" }

@@ -103,7 +103,8 @@ fun StorageScreen(onBack: () -> Unit) = Page("Storage", onBack) {
     val sizes by produceState(emptyMap<String, Long>(), songs, stamp) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { songs.associate { it.id to sizeOf(Library.dir(it.id)) } }
     }
-    val models = remember(stamp) { sizeOf(ModelStore.dir) }
+    val models = remember(stamp) { ModelStore.size(SplitModel.entries) }
+    val lyricsModel = remember(stamp) { ModelStore.size(LyricsFile.entries) }
     val cache = remember(stamp, sizes) { sizeOf(PcmCache.root) }
     var working by remember { mutableStateOf<String?>(null) }
     var ask by remember { mutableStateOf<Ask?>(null) }
@@ -112,6 +113,7 @@ fun StorageScreen(onBack: () -> Unit) = Page("Storage", onBack) {
     Card("Used on this phone") {
         line("Songs", sizes.values.sum())
         line("Splitting files", models)
+        line("Lyrics model", lyricsModel)
         line("Ready-to-play copies of recent songs", cache)
         Note("The ready-to-play copies let recent songs open at once. YourBeat and Android clear them by themselves when space is needed.")
     }
@@ -144,7 +146,10 @@ fun StorageScreen(onBack: () -> Unit) = Page("Storage", onBack) {
             stamp++
         }
         if (models > 0 && SplitJob.running == null) SmallButton("Remove the splitting files") {
-            ask = Ask("Remove the splitting files?", "They download again the next time you split a song.", "Remove") { ModelStore.dir.deleteRecursively() }
+            ask = Ask("Remove the splitting files?", "They download again the next time you split a song.", "Remove") { ModelStore.remove(SplitModel.entries) }
+        }
+        if (lyricsModel > 0 && LyricsJob.running.isEmpty()) SmallButton("Remove the lyrics model") {
+            ask = Ask("Remove the lyrics model?", "It downloads again the next time YourBeat writes lyrics. Your lyrics stay.", "Remove") { ModelStore.remove(LyricsFile.entries) }
         }
         Note("Removing stems keeps the song, its lyrics, chords, markers and mixes. Split it again any time.")
     }
