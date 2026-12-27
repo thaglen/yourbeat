@@ -112,7 +112,8 @@ object GameScorer {
         }.sortedBy { it.mic }
         val expected = inMicTime(Onsets.find(target, 0.08f))
         val bleed = inMicTime(Onsets.find(backing, 0.08f)).map { it.mic }
-        val heard = Onsets.find(played, 0.12f)
+        if (!audible(played)) throw GameProblem("YourBeat couldn't hear you play. Move the phone closer to your instrument and try again.")
+        val heard = Onsets.find(played, 0.12f).filter { getsLouder(played, it) }
         if (expected.isEmpty()) throw GameProblem("The ${stem.label.lowercase()} part is silent in this stretch of the song. Pick another instrument or another part of the song.")
 
         // timing: match each expected onset with the nearest mic onset that isn't taken yet
@@ -159,6 +160,22 @@ object GameScorer {
             streak = longestRun(quality.asList()),
             perfect = quality.count { it == 1.0 }, good = quality.count { it == 0.7 }, ok = quality.count { it == 0.4 },
             early = offsets.count { it < -0.025 }, late = offsets.count { it > 0.025 }, parts = parts)
+    }
+
+    /** Whether a recording has playing in it, not only the steady noise of a quiet room. */
+    private fun audible(f: Features): Boolean {
+        val s = f.body.sorted()
+        return f.rms.sorted()[s.size * 95 / 100] > 0.001f && s[s.size * 95 / 100] > 1.4f * s[s.size / 10]
+    }
+
+    /** A played note makes the sound louder, which the ripples in background noise don't. */
+    private fun getsLouder(f: Features, at: Double): Boolean {
+        val i = (at / f.hopSec).toInt()
+        var before = Float.MAX_VALUE
+        var after = 0f
+        for (k in max(0, i - 8)..min(f.rms.size - 1, i - 1)) before = min(before, f.body[k])
+        for (k in i..min(f.rms.size - 1, i + 6)) after = max(after, f.body[k])
+        return after > 1.15f * before
     }
 
     private fun longestRun(quality: List<Double>): Int {

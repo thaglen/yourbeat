@@ -309,12 +309,9 @@ class AppTest {
                 Thread.sleep(6000)
                 shot("13-take")
                 tap(By.text("Stop and score"))
-                await(By.text("Drums score"), 30)
+                await(By.textContains("couldn't hear you play"), 30)
                 shot("14-result")
-                val take = Library.song(id)!!.takes.single()
-                android.util.Log.i("YourBeatTest", "take $take")
-                assertEquals(Stem.DRUMS.label, take.stem)
-                tap(By.text("Done"))
+                assertTrue(Library.song(id)!!.takes.isEmpty())
                 await(By.text("Start a take"))
             }
         } finally { inst.runOnMainSync { Prefs.gameStem = Stem.GUITAR.name; Library.delete(id) } }

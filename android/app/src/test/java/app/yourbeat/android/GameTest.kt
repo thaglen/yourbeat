@@ -45,6 +45,37 @@ class GameTest {
         assertTrue("$r", r.score < 40)
     }
 
+    /** Not playing must not score, however quiet or noisy the room is. */
+    @Test fun anEmptyRoomHasNoScore() {
+        for (level in listOf(0.0, 0.0004, 0.01, 0.1)) for (rumble in listOf(false, true)) {
+            val rnd = Random(5)
+            var low = 0.0
+            val mic = FloatArray(seconds * SAMPLE_RATE) {
+                val n = rnd.nextGaussian()
+                low = low * 0.99 + n * 0.14      // mostly below 70 Hz, as from a fan or traffic
+                (level * if (rumble) low * 0.7 + n * 0.3 else n).toFloat()
+            }
+            val r = runCatching { score(mic) }
+            assertTrue("level $level, rumble $rumble: $r", r.exceptionOrNull() is GameProblem || r.getOrThrow().score < 20)
+        }
+    }
+
+    @Test fun aSoftTakeStillScores() {
+        val r = score(bursts(notes.map { it + 0.02 }, 440.0, 0.01, 0.0005))
+        assertTrue("$r", r.score > 75)
+    }
+
+    /** Eighth notes on a ringing string, so that the sound never dies away. */
+    @Test fun ringingNotesAreHeard() {
+        val mic = FloatArray(seconds * SAMPLE_RATE)
+        for (s in notes) for (i in (s * SAMPLE_RATE).toInt() until mic.size) {
+            val u = i / SAMPLE_RATE.toDouble() - s
+            if (u < 3) mic[i] += (0.1 * sin(2 * PI * 440 * u) * exp(-u * 1.5)).toFloat()
+        }
+        val r = score(mic)
+        assertTrue("$r", r.hits > r.expected * 7 / 10)
+    }
+
     @Test fun loopsAndPausesMakePieces() {
         // half speed from 10 s, a loop back from 12 s to 10 s, with a silent start and jittery clocks
         val rnd = Random(1)

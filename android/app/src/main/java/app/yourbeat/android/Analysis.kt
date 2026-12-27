@@ -445,7 +445,9 @@ fun pitchClasses(n: Int, rate: Double, minHz: Double, maxHz: Double) = IntArray(
 
 // Note onsets, for game mode and beat mode
 
-class Features(val flux: FloatArray, val chroma: Array<FloatArray>, val rms: FloatArray, val hopSec: Double)
+class Features(val flux: FloatArray, val chroma: Array<FloatArray>, val rms: FloatArray, val hopSec: Double,
+    /** The loudness added up over all pitches, which a rumble or a hum changes less than [rms]. */
+    val body: FloatArray)
 
 object Onsets {
     const val N = 2048
@@ -460,6 +462,7 @@ object Onsets {
         val prev = FloatArray(N / 2)
         val flux = FloatArray(win.windows)
         val rms = FloatArray(win.windows)
+        val body = FloatArray(win.windows)
         val chroma = Array(win.windows) { FloatArray(12) }
         win.forEach { w, x, at ->
             rms[w] = sqrt(fft.magnitudes(x, at, mag))
@@ -469,10 +472,11 @@ object Onsets {
                 f += max(0f, v - prev[k])
                 prev[k] = v
                 if (pitch[k] >= 0) chroma[w][pitch[k]] += mag[k] * mag[k]
+                body[w] += mag[k]
             }
             flux[w] = f
         }
-        return Features(flux, chroma, rms, HOP / rate)
+        return Features(flux, chroma, rms, HOP / rate, body)
     }
 
     /** Onset times in seconds: peaks of the flux above a local average. */
