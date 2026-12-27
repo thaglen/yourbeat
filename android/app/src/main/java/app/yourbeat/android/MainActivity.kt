@@ -54,6 +54,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStop() {
+        super.onStop()
+        Game.active?.finish()
+    }
 }
 
 /** The screens, as a stack of routes such as "library" and "song/<id>". */

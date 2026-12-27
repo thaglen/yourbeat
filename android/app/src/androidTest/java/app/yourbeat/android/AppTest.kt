@@ -256,8 +256,23 @@ class AppTest {
                 shot("12-beat")
                 phone.pressBack()
                 await(By.text("Karaoke"))
+                // a take in game mode; the emulator's mic hears nothing, so only the clocks and the screens are tested
+                inst.uiAutomation.grantRuntimePermission(inst.targetContext.packageName, android.Manifest.permission.RECORD_AUDIO)
+                inst.runOnMainSync { Prefs.gameStem = Stem.DRUMS.name; NowPlaying.player!!.run { pause(); seek(SAMPLE_RATE) } }
+                scrollTo(By.text("Start a take"))
+                tap(By.text("Start a take"))
+                Thread.sleep(6000)
+                shot("13-take")
+                tap(By.text("Stop and score"))
+                await(By.text("Drums score"), 30)
+                shot("14-result")
+                val take = Library.song(id)!!.takes.single()
+                android.util.Log.i("YourBeatTest", "take $take")
+                assertEquals(Stem.DRUMS.label, take.stem)
+                tap(By.text("Done"))
+                await(By.text("Start a take"))
             }
-        } finally { inst.runOnMainSync { Library.delete(id) } }
+        } finally { inst.runOnMainSync { Prefs.gameStem = Stem.GUITAR.name; Library.delete(id) } }
     }
 
     /** The song list with a few made-up songs, the settings and the light theme. */

@@ -56,9 +56,12 @@ class Session(val id: String, val player: Player) {
     /** The position to show, updated while playing. Read it as late as possible, so little has to be redrawn. */
     val frame = mutableIntStateOf(0)
 
+    val game = Game(this)
+
     fun edit(change: (Song) -> Song) = Library.edit(id, change)
     fun mix(change: (MixState) -> MixState) = edit { it.copy(state = change(it.state)) }
     fun countIn() = song.run { if (state.countIn > 0) CountIn(state.countIn, bpm ?: 100.0, beatsPerBar) else null }
+    fun close() { game.cancel(); NowPlaying.detach(player); player.release() }
     fun loop(range: IntRange) { mix { it.copy(loopA = range.first, loopB = range.last + 1, loopOn = true) }; player.seek(range.first) }
 }
 
@@ -75,7 +78,7 @@ fun SongScreen(song: Song, onBack: () -> Unit, onSplit: (SplitModel) -> Unit) {
         failed = null
         try {
             val tracks = withContext(Dispatchers.IO) { PcmCache.open(song) }
-            session?.player?.let { NowPlaying.detach(it); it.release() }
+            session?.close()
             val p = Player(context, tracks).apply { title = song.name }
             NowPlaying.attach(context, p)
             session = Session(song.id, p)
@@ -83,7 +86,7 @@ fun SongScreen(song: Song, onBack: () -> Unit, onSplit: (SplitModel) -> Unit) {
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) { failed = "This song's audio couldn't be opened: ${e.message}" }
     }
-    DisposableEffect(song.id) { onDispose { session?.player?.let { NowPlaying.detach(it); it.release() } } }
+    DisposableEffect(song.id) { onDispose { session?.close() } }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(song.name, onBack)
@@ -100,14 +103,17 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
     val player = s.player
     val st = song.state
     val splitting = SplitJob.running?.takeIf { it.songId == song.id }
-    LaunchedEffect(player, st) {
-        player.setGains(st.gains)
+    LaunchedEffect(player, st, s.game.muted) {
+        player.setGains(s.game.gains(st))
         player.setSpeedAndKey(st.tempo, st.semis)
         player.setLoop(st.loop)
     }
     LaunchedEffect(player, song.click == null, song.bpm, song.beatOffset, song.beatsPerBar, st.metroOn, st.metroVol) {
         player.setClick(song.click, if (st.metroOn) st.metroVol else 0f)
     }
+    // a take ends when the song stops
+    LaunchedEffect(player.isPlaying) { if (!player.isPlaying) s.game.finish() }
+    s.game.result?.let { r -> FullScreen({ s.game.result = null }) { ResultScreen(r, s::loop) { s.game.result = null } } }
     LaunchedEffect(player, song.name) { player.title = song.name }
     // splitting needs the processor, so stop the music
     LaunchedEffect(splitting != null) { if (splitting != null) player.pause() }
@@ -149,6 +155,7 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
         } else {
             if (song.separated) {
                 Mixer(st, s::mix)
+                GameCard(s, song)
                 ChordsCard(s, song)
             } else SplitCard(song, onSplit)
         }
