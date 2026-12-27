@@ -1,6 +1,7 @@
 package app.yourbeat.android
 
 import android.net.Uri
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -43,11 +44,33 @@ class AppTest {
 
     /** Scrolls down, then back up, until it's on screen. */
     private fun scrollTo(what: BySelector) {
+        val log = StringBuilder()
         for (by in List(14) { -0.4 } + List(16) { 0.4 }) {
+            val t0 = System.nanoTime()
             if (phone.hasObject(what)) return
+            val t1 = System.nanoTime()
             drag(by)
+            val t2 = System.nanoTime()
+            inst.runOnMainSync { }
+            val seen = phone.findObjects(By.text(java.util.regex.Pattern.compile(".+"))).mapNotNull { runCatching { it.text?.take(14) }.getOrNull() }
+            log.append("looked ${(t1 - t0) / 1_000_000} ms, dragged ${(t2 - t1) / 1_000_000} ms, main thread ${(System.nanoTime() - t2) / 1_000_000} ms, sees ${seen.take(4)}..${seen.takeLast(2)}\n")
+        }
+        log.lines().forEach { android.util.Log.i("YourBeatTest", it) }
+        shell("dumpsys gfxinfo ${inst.targetContext.packageName}").lines().filter { Regex("rames|ercentile|Number").containsMatchIn(it) }.take(16).forEach { android.util.Log.i("YourBeatTest", it) }
+        // without touch, the way a screen reader scrolls
+        fun scrollable(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
+            if (n == null || n.isScrollable) n else (0 until n.childCount).firstNotNullOfOrNull { scrollable(n.getChild(it)) }
+        for (i in 0 until 14) {
+            if (phone.hasObject(what)) return
+            val moved = scrollable(inst.uiAutomation.rootInActiveWindow)?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            android.util.Log.i("YourBeatTest", "scrolled without touch: $moved")
+            Thread.sleep(500)
         }
         await(what, 1)
+    }
+
+    private fun shell(command: String) = inst.uiAutomation.executeShellCommand(command).use { fd ->
+        java.io.FileInputStream(fd.fileDescriptor).readBytes().decodeToString()
     }
 
     private fun shot(name: String) {
