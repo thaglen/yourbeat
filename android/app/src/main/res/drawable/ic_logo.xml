@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From design/logo/icon-speaker.svg, scaled into the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <group android:pivotX="512" android:pivotY="512" android:scaleX="0.66" android:scaleY="0.66">
+        <path android:pathData="M800 172 L370 372 L196 372 L196 652 L370 652 L800 852 Z" android:strokeColor="#FF7A45" android:strokeWidth="30" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M258 417 L370 417 L738 272" android:strokeColor="#FF6B9A" android:strokeWidth="28" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M258 455 L370 455 L738 368" android:strokeColor="#54A0FF" android:strokeWidth="28" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M258 493 L370 493 L738 464" android:strokeColor="#FECA57" android:strokeWidth="28" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M258 531 L370 531 L738 560" android:strokeColor="#A29BFE" android:strokeWidth="28" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M258 569 L370 569 L738 656" android:strokeColor="#FF9F43" android:strokeWidth="28" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M258 607 L370 607 L738 752" android:strokeColor="#1DD1A1" android:strokeWidth="28" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
+</vector>

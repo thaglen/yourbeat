@@ -1,0 +1,104 @@
+name: Android build
+on:
+  push:
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17', cache: gradle }
+      - name: Unit tests and tester APK
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk YourBeat.apk
+          ls -la YourBeat.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs YourBeat.apk | head -3
+      - uses: actions/upload-artifact@v4
+        with: { name: YourBeat-apk, path: android/YourBeat.apk, retention-days: 30 }
+
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17', cache: gradle }
+      - name: Build the test app
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+      - name: Drive the app on an Android 12 emulator (real 6-stem split)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$SDK/sdkmanager" "emulator" "platform-tools" "system-images;android-31;google_apis;x86_64" > /dev/null
+          echo no | "$SDK/avdmanager" create avd -n phone -k "system-images;android-31;google_apis;x86_64" -d pixel_4
+          printf 'hw.ramSize=6144\ndisk.dataPartition.size=6G\n' >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 6144 -cores 4 > emulator.log 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          # the emulator's own apps can freeze on a slow runner, and the "isn't responding" box would cover YourBeat
+          adb shell settings put global hide_error_dialogs 1
+          adb shell settings put secure immersive_mode_confirmations confirmed
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell input keyevent 82
+          cd android
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb logcat -c
+          adb shell am instrument -w app.yourbeat.test.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          mkdir -p shots && adb pull /sdcard/Download/. shots/ || true
+          adb logcat -d -s YourBeatTest:I AndroidRuntime:E | tail -120
+          grep -q '^OK (' result.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: YourBeat-PC-emulator, path: android/app/build/outputs/apk/debug/app-debug.apk, retention-days: 30 }
+      - name: Publish the emulator screenshots
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls android/shots/*.png || exit 0
+          gh release delete android-screenshots --yes --cleanup-tag || true
+          gh release create android-screenshots android/shots/*.png --title "Android emulator screenshots (CI)" --notes "Commit ${GITHUB_SHA::7}, branch ${GITHUB_REF_NAME}" --prerelease
+
+  publish:
+    # main publishes "latest-android"; a branch publishes "android-test", for trying a build before it's merged
+    needs: [build, emulator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: YourBeat-apk }
+      - name: Publish the APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then TAG=latest-android; else TAG=android-test; fi
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" YourBeat.apk --target "$GITHUB_SHA" --title "YourBeat for Android ($TAG)" \
+            --notes "Tester build. On the phone, open this page, tap YourBeat.apk, and allow the browser to install it. Commit ${GITHUB_SHA::7}." --prerelease
+      - uses: actions/download-artifact@v4
+        with: { name: YourBeat-PC-emulator, path: pc }
+      - name: Publish the PC emulator build on its own page
+        # kept apart from the phone's APK, so a tester can't pick the wrong file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv pc/app-debug.apk YourBeat-PC-emulator.apk
+          gh release delete android-pc-emulator --yes --cleanup-tag || true
+          gh release create android-pc-emulator YourBeat-PC-emulator.apk --target "$GITHUB_SHA" --title "YourBeat for the Android emulator on a PC" \
+            --notes "Only for the Android Studio emulator on a computer. For a phone, use the android-test or latest-android release. Drag the file onto the running emulator to install it. Commit ${GITHUB_SHA::7}." --prerelease
