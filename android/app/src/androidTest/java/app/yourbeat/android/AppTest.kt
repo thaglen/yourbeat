@@ -27,11 +27,7 @@ class AppTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val phone = UiDevice.getInstance(inst)
 
-    init {
-        Configurator.getInstance().waitForIdleTimeout = 0   // the screen keeps moving during a split and while playing
-        // Android's one-time "Viewing full screen" notice would cover the app
-        inst.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
-    }
+    init { Configurator.getInstance().waitForIdleTimeout = 0 }   // the screen keeps moving during a split and while playing
 
     private fun await(what: BySelector, seconds: Int = 15) =
         phone.wait(Until.findObject(what), seconds * 1000L) ?: throw AssertionError("not on screen: $what").also { shot("missing") }
