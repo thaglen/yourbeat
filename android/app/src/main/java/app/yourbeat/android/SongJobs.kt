@@ -40,6 +40,7 @@ object SongJobs {
 
     fun afterSplit(id: String) {
         versions[id] = (versions[id] ?: 0) + 1
+        ScoreStore(Library.dir(id)).clear()      // new stems, new written parts
         findChords(id)
     }
 }

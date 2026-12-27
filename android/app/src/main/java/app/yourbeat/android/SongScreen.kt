@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -128,10 +129,11 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
     var stage by remember { mutableStateOf<Stages?>(null) }
     val scroll = rememberScrollState()
 
-    when (stage) {
+    when (val now = stage) {
         Stages.KARAOKE -> FullScreen({ stage = null }) { KaraokeScreen(s, s.song) { stage = null } }
         Stages.BEAT -> FullScreen({ stage = null }) { BeatScreen(s, s.song) { stage = null } }
         null -> {}
+        else -> FullScreen({ stage = null }) { ScoreScreen(s, s.song, now.part!!) { stage = null } }
     }
     if (stage != null) return       // nothing here is visible, so don't redraw it
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 14.dp).padding(bottom = 24.dp),
@@ -141,8 +143,14 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
         PositionRow(s, song)
         Transport(s, st, splitting == null)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("Karaoke", modifier = Modifier.weight(1f), icon = Glyph.mic) { stage = Stages.KARAOKE }
-            SmallButton("Beat mode", modifier = Modifier.weight(1f), icon = Glyph.metronome) { stage = Stages.BEAT }
+            StageLink("Karaoke", Glyph.mic, Pink) { stage = Stages.KARAOKE }
+            StageLink("Beat mode", Glyph.metronome, Yellow) { stage = Stages.BEAT }
+        }
+        if (song.separated && splitting == null) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Tab and sheet music", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (x in Stages.entries) if (x.part != null) StageLink(x.part.stem.label, Glyph.note, Color(x.part.stem.color), "${x.part.stem.label} tab and sheet music") { stage = x }
+            }
         }
         song.credit?.let { Note(it) }
 
@@ -170,7 +178,19 @@ private fun SongBody(s: Session, song: Song, onBack: () -> Unit, onSplit: (Split
 }
 
 /** The full-screen views of a song. */
-private enum class Stages { KARAOKE, BEAT }
+private enum class Stages(val part: ScorePart? = null) { KARAOKE, BEAT, BASS(ScorePart.BASS), GUITAR(ScorePart.GUITAR), DRUMS(ScorePart.DRUMS) }
+
+/** A button that opens one of the full-screen views. */
+@Composable
+private fun RowScope.StageLink(text: String, icon: ImageVector, color: Color, label: String = text, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(Modifier.weight(1f).height(44.dp).clip(shape).background(color.copy(alpha = 0.16f)).border(1.dp, color.copy(alpha = 0.6f), shape)
+        .clickable(role = Role.Button, onClick = onClick).semantics { if (label != text) contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+        Icon(icon, null, Modifier.size(18.dp), tint = if (Theme.light) Ink else color)
+        Text(text, color = if (Theme.light) Ink else color, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+    }
+}
 
 @Composable
 private fun PositionRow(s: Session, song: Song) = Row {

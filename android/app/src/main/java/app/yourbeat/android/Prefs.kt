@@ -51,6 +51,9 @@ object Prefs {
     var lyricsOffered by Setting(false)
     var karaokeText by Setting(34)
     var beatLane by Setting(Stem.DRUMS.ordinal)
+    var scoreShow by Setting(ScoreShow.BOTH.name)
+    var bassTuning by Setting(BassTuning.AUTO.name)
+    var guitarTuning by Setting(GuitarTuning.AUTO.name)
     var gameStem by Setting(Stem.GUITAR.name)
     var gameOffset by Setting(0)       // timing correction in ms
     var beatFlash by Setting(true)

@@ -33,12 +33,19 @@ class AppTest {
         phone.wait(Until.findObject(what), seconds * 1000L) ?: throw AssertionError("not on screen: $what").also { shot("missing") }
     private fun tap(what: BySelector) { await(what).click(); Thread.sleep(300) }
 
-    /** Scrolls down until it's on screen. */
+    /** Drags the page by a part of the screen's height and holds still at the end, so that it doesn't fling past things. */
+    private fun drag(by: Double) {
+        val x = phone.displayWidth / 2
+        val to = android.graphics.Point(x, (phone.displayHeight * (0.55 + by / 2)).toInt())
+        phone.swipe(arrayOf(android.graphics.Point(x, (phone.displayHeight * (0.55 - by / 2)).toInt()), to, to), 20)
+        Thread.sleep(300)
+    }
+
+    /** Scrolls down, then back up, until it's on screen. */
     private fun scrollTo(what: BySelector) {
-        repeat(12) {
+        for (by in List(14) { -0.4 } + List(16) { 0.4 }) {
             if (phone.hasObject(what)) return
-            phone.swipe(phone.displayWidth / 2, phone.displayHeight * 7 / 10, phone.displayWidth / 2, phone.displayHeight * 4 / 10, 20)
-            Thread.sleep(400)
+            drag(by)
         }
         await(what, 1)
     }
@@ -103,6 +110,20 @@ class AppTest {
             Thread.sleep(500)
             assertTrue("the lock screen's pause button did nothing", !NowPlaying.player!!.isPlaying)
             android.util.Log.i("YourBeatTest", "chords " + Library.song(song.id)!!.chords?.joinToString { it.name })
+
+            // the written parts, from the separated stems
+            inst.targetContext.run { startActivity(packageManager.getLaunchIntentForPackage(packageName)) }
+            for ((k, part) in ScorePart.entries.withIndex()) {
+                val name = part.stem.label
+                scrollTo(By.desc("$name tab and sheet music"))
+                val start = System.nanoTime()
+                tap(By.desc("$name tab and sheet music"))
+                await(By.text("Sheet music"), 180)
+                android.util.Log.i("YourBeatTest", "$name written in ${(System.nanoTime() - start) / 1_000_000} ms")
+                inst.runOnMainSync { NowPlaying.player!!.seek(5 * SAMPLE_RATE) }
+                shot("${15 + k}-${name.lowercase()}")
+                phone.pressBack()
+            }
         }
     }
 
@@ -248,7 +269,7 @@ class AppTest {
                 inst.runOnMainSync { NowPlaying.player!!.seek(lead + 2 * SAMPLE_RATE) }
                 shot("11-karaoke")
                 tap(By.desc("Close karaoke"))
-                repeat(3) { phone.swipe(phone.displayWidth / 2, phone.displayHeight * 3 / 10, phone.displayWidth / 2, phone.displayHeight * 9 / 10, 10) }
+                scrollTo(By.text("Beat mode"))
                 tap(By.text("Beat mode"))
                 await(By.text("Drums hits ▾"))
                 inst.runOnMainSync { NowPlaying.player!!.play() }
