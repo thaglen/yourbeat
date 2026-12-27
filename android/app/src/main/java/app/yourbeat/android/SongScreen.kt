@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 fun SongScreen(song: Song, onBack: () -> Unit, onSplit: (SplitModel) -> Unit) {
@@ -64,7 +65,12 @@ fun SongScreen(song: Song, onBack: () -> Unit, onSplit: (SplitModel) -> Unit) {
         onDispose { w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
     var frame by remember { mutableIntStateOf(0) }
-    LaunchedEffect(player) { while (true) { withFrameNanos { }; frame = player.currentFrame } }
+    LaunchedEffect(player) {
+        while (true) {
+            if (player.isPlaying) withFrameNanos { } else delay(50)   // paused: only a seek moves it, so save the battery
+            frame = player.currentFrame
+        }
+    }
 
     fun mix(change: (MixState) -> MixState) = Library.edit(song.id) { it.copy(state = change(it.state)) }
     var message by remember { mutableStateOf<String?>(null) }

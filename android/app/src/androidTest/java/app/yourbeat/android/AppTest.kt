@@ -1,14 +1,14 @@
 package app.yourbeat.android
 
 import android.net.Uri
-import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,16 +18,20 @@ import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Drives the real app on an emulator, including the model download and a real split. */
-@OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class AppTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val inst = InstrumentationRegistry.getInstrumentation()
+    private val phone = UiDevice.getInstance(inst)
+
+    init { Configurator.getInstance().waitForIdleTimeout = 0 }   // the screen keeps moving during a split and while playing
+
+    private fun await(what: BySelector, seconds: Int = 15) =
+        phone.wait(Until.findObject(what), seconds * 1000L) ?: throw AssertionError("not on screen: $what").also { shot("missing") }
+    private fun tap(what: BySelector) { await(what).click(); Thread.sleep(300) }
 
     private fun shot(name: String) {
         Thread.sleep(700)
@@ -45,31 +49,33 @@ class AppTest {
 
     /** The "Test my phone" button, end to end, then the mixer and playback on the result. */
     @Test fun testMyPhone() {
-        shot("1-library")
-        ui.onNodeWithText("Test my phone").performClick()
-        ui.waitUntilAtLeastOneExists(hasText("left", substring = true), 600_000)
-        shot("2-splitting")
-        ui.waitUntil(900_000) { SplitJob.finished != null }
-        println(SplitLog.text())
-        android.util.Log.i("YourBeatTest", "\n" + SplitLog.text())
-        assertTrue(SplitJob.finished!!.text, SplitJob.finished!!.ok)
-        shot("3-result")
-        ui.onNodeWithText("OK").performClick()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            await(By.text("Test my phone"))
+            shot("1-library")
+            tap(By.text("Test my phone"))
+            await(By.textContains("left"), 300)
+            shot("2-splitting")
+            await(By.text("OK"), 600)
+            android.util.Log.i("YourBeatTest", "\n" + SplitLog.text())
+            assertTrue(SplitJob.finished!!.text, SplitJob.finished!!.ok)
+            shot("3-result")
+            tap(By.text("OK"))
 
-        val song = Library.songs.first()
-        assertTrue(song.separated)
-        val stems = List(6) { PcmFile(Library.stem(song.id, it)) }
-        stems.forEach { assertEquals(song.frames, it.frames) }
-        val e = stems.map(::energy)
-        android.util.Log.i("YourBeatTest", "stem energy " + Stem.entries.joinToString { "${it.label} ${e[it.ordinal].toInt()}" })
-        assertTrue("drums and bass should lead: $e", e[Stem.DRUMS.ordinal] + e[Stem.BASS.ordinal] > e.sum() * 0.5)
+            val song = Library.songs.first()
+            assertTrue(song.separated)
+            val stems = List(6) { PcmFile(Library.stem(song.id, it)) }
+            stems.forEach { assertEquals(song.frames, it.frames) }
+            val e = stems.map(::energy)
+            android.util.Log.i("YourBeatTest", "stem energy " + Stem.entries.joinToString { "${it.label} ${e[it.ordinal].toInt()}" })
+            assertTrue("drums and bass should lead: $e", e[Stem.DRUMS.ordinal] + e[Stem.BASS.ordinal] > e.sum() * 0.5)
 
-        ui.onNodeWithContentDescription("Mute Drums").performClick()
-        assertEquals(0f, Library.song(song.id)!!.state.gains[Stem.DRUMS.ordinal])
-        ui.onNodeWithContentDescription("Play").performClick()
-        ui.waitUntilAtLeastOneExists(hasText("0:02", substring = true), 15_000)
-        shot("4-mixer")
-        ui.onNodeWithContentDescription("Pause").performClick()
+            tap(By.desc("Mute Drums"))
+            assertEquals(0f, Library.song(song.id)!!.state.gains[Stem.DRUMS.ordinal])
+            tap(By.desc("Play"))
+            await(By.textStartsWith("0:02"))
+            shot("4-mixer")
+            tap(By.desc("Pause"))
+        }
     }
 
     /** Position, seek, loop and the end of the song, on the real audio output. */
@@ -84,6 +90,7 @@ class AppTest {
             Thread.sleep(1500)
             assertTrue("after 1.5 s: ${secs()}", secs() in 0.7..1.7)
             inst.runOnMainSync { p.pause() }
+            Thread.sleep(200)    // the audio hardware takes a moment to stop
             val held = secs()
             Thread.sleep(300)
             assertEquals(held, secs(), 0.01)
