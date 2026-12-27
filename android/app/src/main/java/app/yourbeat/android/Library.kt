@@ -113,6 +113,26 @@ object Library {
         }
     }
 
+    /** Adds a stem pack as a new song that is already split. Runs on a background thread. The caller saves the result. */
+    fun importPack(context: Context, uri: Uri, onProgress: (Float) -> Unit): Song {
+        val id = UUID.randomUUID().toString()
+        dir(id).mkdirs()
+        try {
+            val h = (context.contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")).buffered().use { s ->
+                StemPack.read(s, { File(PcmCache.dir(id), "$it.pcm") }) { onProgress(it * 0.6f) }
+            }
+            PcmCache.store(id, listOf("original") + List(6) { "stem$it" }, { onProgress(0.6f + 0.4f * it / 7) })
+            val bpm = h.bpm?.takeIf { it in 20.0..400.0 }
+            return Song(id, h.name.trim().ifEmpty { "Stem pack" }, System.currentTimeMillis(), h.length.toInt(), peaks(PcmFile(File(PcmCache.dir(id), "original.pcm"))),
+                separated = true, bpm = bpm, beatOffset = (h.beatOffset ?: 0).coerceIn(0, h.length).toInt(), beatsPerBar = (h.beatsPerBar ?: 4).coerceIn(1, 12),
+                tempoSource = bpm?.let { TempoSource.YOU })
+        } catch (e: Throwable) {
+            dir(id).deleteRecursively()
+            PcmCache.forget(id)
+            throw e
+        }
+    }
+
     fun peaks(src: PcmSource, count: Int = 400): List<Float> {
         val step = max(1, src.frames / count)
         val l = FloatArray(step)

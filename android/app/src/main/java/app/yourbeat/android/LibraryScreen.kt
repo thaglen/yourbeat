@@ -66,6 +66,7 @@ fun LibraryScreen(go: (String) -> Unit, onTest: (Song) -> Unit) {
         Work.run(job) { r ->
             r.onSuccess { s ->
                 Library.save(s.copy(folder = (filter as? LibraryFilter.Folder)?.name))      // new songs go in the folder being viewed
+                if (s.separated) SongJobs.findChords(s.id)
                 if (open) go("song/${s.id}")
             }.onFailure { error = "Couldn't add that song: ${it.message ?: it}" }
             add(jobs.drop(1), false)
@@ -78,6 +79,12 @@ fun LibraryScreen(go: (String) -> Unit, onTest: (Song) -> Unit) {
                 val which = if (uris.size > 1) "song ${i + 1} of ${uris.size}" else "the song"
                 Library.import(context, u) { p -> Work.main.post { if (busy != null) busy = "Adding $which… ${(p * 100).toInt()}%" } }
             } }, uris.size == 1)
+        }
+    }
+    val pickPack = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u: Uri? ->
+        if (u != null && busy == null) {
+            busy = "Adding the stem pack…"
+            add(listOf { Library.importPack(context, u) { p -> Work.main.post { if (busy != null) busy = "Adding the stem pack… ${(p * 100).toInt()}%" } } }, true)
         }
     }
     fun test() {
@@ -116,12 +123,15 @@ fun LibraryScreen(go: (String) -> Unit, onTest: (Song) -> Unit) {
                     if (songs.isNotEmpty()) TextButton({ selected = if (selected == null) emptySet() else null }) {
                         Text(if (selected == null) "Select" else "Done", color = AccentText, fontWeight = FontWeight.Bold)
                     }
-                    AddMenu(busy == null, onFiles = { pick.launch(arrayOf("audio/*", "application/ogg")) })
+                    AddMenu(busy == null, listOf(
+                        Triple("Music files", Glyph.folder) { pick.launch(arrayOf("audio/*", "application/ogg")) },
+                        Triple("Listen and record", Glyph.mic) { go("record") },
+                        Triple("Stem pack (.yourbeat)", Glyph.layers) { pickPack.launch(arrayOf("*/*")) }))
                 }
             }
             busy?.let { b -> item { Busy(b) } }
             if (songs.isEmpty() && busy == null) item {
-                Note("No songs yet. Tap Add to bring in an MP3, M4A, WAV or FLAC file that you own.")
+                Note("No songs yet. Tap Add to bring in an MP3, M4A, WAV or FLAC file that you own, or to record one playing out loud.")
             }
             if (songs.isNotEmpty()) item {
                 Field(search, "Search songs, artists, folders", Modifier.fillMaxWidth(), leading = Icons.Default.Search) { search = it }
@@ -147,6 +157,12 @@ fun LibraryScreen(go: (String) -> Unit, onTest: (Song) -> Unit) {
                         Icon(Icons.Default.Info, null, Modifier.size(18.dp), tint = Muted)
                         Spacer(Modifier.width(8.dp))
                         Note("Songs from streaming apps such as Spotify and YouTube Music are copy-protected and can't be used. Music files that you own or bought work.")
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row {
+                        Icon(Glyph.mic, null, Modifier.size(18.dp), tint = Muted)
+                        Spacer(Modifier.width(8.dp))
+                        Note("Listen and record captures a song playing on another device through the mic.")
                     }
                 }
             }
@@ -205,11 +221,15 @@ private fun Tile(text: String, icon: ImageVector, color: Color, modifier: Modifi
 }
 
 @Composable
-private fun AddMenu(enabled: Boolean, onFiles: () -> Unit) {
-    Button(onFiles, enabled = enabled, colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.Black)) {
+private fun AddMenu(enabled: Boolean, ways: List<Triple<String, ImageVector, () -> Unit>>) = Box {
+    var open by remember { mutableStateOf(false) }
+    Button({ open = true }, enabled = enabled, colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.Black)) {
         Icon(Icons.Default.Add, null)
         Spacer(Modifier.width(6.dp))
         Text("Add", fontWeight = FontWeight.Bold)
+    }
+    DropdownMenu(open, { open = false }) {
+        for ((text, icon, act) in ways) DropdownMenuItem({ Text(text) }, { open = false; act() }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp), tint = Accent) })
     }
 }
 

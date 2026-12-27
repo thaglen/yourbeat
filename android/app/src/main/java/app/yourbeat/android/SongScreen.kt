@@ -1,5 +1,9 @@
 package app.yourbeat.android
 
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -388,8 +392,31 @@ private fun SongCard(s: Session, song: Song, free: Boolean, onSplit: (SplitModel
     var deleting by remember { mutableStateOf(false) }
     var again by remember { mutableStateOf(false) }
     PlaybackOptions()
+    val context = LocalContext.current
+    var export by remember { mutableStateOf<String?>(null) }
+    var told by remember { mutableStateOf<String?>(null) }
+    val saveTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { to: Uri? ->
+        if (to != null) {
+            export = "Saving the stem pack…"
+            Work.run({
+                try {
+                    val stems = PcmCache.open(song)
+                    (context.contentResolver.openOutputStream(to, "wt") ?: error("the file couldn't be opened")).buffered().use { out ->
+                        var shown = -1
+                        StemPack.write(song, stems, out) { p -> val n = (p * 100).toInt(); if (n != shown) { shown = n; Work.main.post { if (export != null) export = "Saving the stem pack… $n%" } } }
+                    }
+                } catch (e: Exception) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, to) }     // half a pack is no use
+                    throw e
+                }
+            }) { r -> export = null; told = r.fold({ "The stem pack is saved. You can open it in YourBeat on another phone or on the web." }, { "Couldn't save the stem pack: ${it.message ?: it}" }) }
+        }
+    }
+    told?.let { Message(it) { told = null } }
+    export?.let { Busy(it) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SmallButton("Rename") { renaming = true }
+        if (song.separated && free) SmallButton("Export stem pack", enabled = export == null) { saveTo.launch(StemPack.fileName(song)) }
         if (song.separated && free) SmallButton("Split again", enabled = SplitJob.running == null) { again = true }
         if (free) SmallButton("Delete song", icon = Icons.Default.Delete) { deleting = true }
     }

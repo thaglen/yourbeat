@@ -296,6 +296,43 @@ class AppTest {
         } finally { inst.runOnMainSync { Prefs.gameStem = Stem.GUITAR.name; Library.delete(id) } }
     }
 
+    /** A recording from the mic, a stem pack out and back in, and the license pages. */
+    @Test fun recordsAndTradesPacks() {
+        val before = Library.songs.map { it.id }.toSet()
+        fun added() = Library.songs.first { it.id !in before }
+        inst.uiAutomation.grantRuntimePermission(inst.targetContext.packageName, android.Manifest.permission.RECORD_AUDIO)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                tap(By.text("Add"))
+                shot("18-add")
+                tap(By.text("Listen and record"))
+                tap(By.text("Start recording"))
+                Thread.sleep(3000)
+                shot("19-record")
+                tap(By.text("Stop and save"))
+                await(By.desc("Play"), 60)
+            }
+            val rec = added()
+            assertTrue("${rec.seconds}", rec.seconds in 2.0..8.0)
+            val file = File(inst.targetContext.cacheDir, "test.yourbeat")
+            val mix = PcmCache.open(rec, listOf("original")).single()
+            file.outputStream().buffered().use { StemPack.write(rec.copy(name = "Traded", bpm = 90.0), List(6) { mix }, it) }
+            val back = Library.importPack(inst.targetContext, Uri.fromFile(file)) {}
+            file.delete()
+            inst.runOnMainSync { Library.save(back) }
+            assertEquals("Traded", back.name)
+            assertEquals(rec.frames, back.frames)
+            assertTrue(back.separated && PcmCache.ready(back))
+            ActivityScenario.launch(MainActivity::class.java).use {
+                tap(By.text("Settings"))
+                scrollTo(By.text(OpenSource.ONNX.label))
+                shot("20-open-source")
+                tap(By.text(OpenSource.ONNX.label))
+                await(By.textContains("Copyright (c) Microsoft"))
+            }
+        } finally { inst.runOnMainSync { Library.songs.map { it.id }.filter { it !in before }.forEach(Library::delete) } }
+    }
+
     /** The song list with a few made-up songs, the settings and the light theme. */
     @Test fun looksRight() {
         val ids = List(4) { "demo-$it" }

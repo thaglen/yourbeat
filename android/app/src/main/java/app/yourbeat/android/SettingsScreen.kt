@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-private fun Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize()) {
+fun Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize()) {
     TopBar(title, onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
@@ -66,6 +66,10 @@ fun SettingsScreen(onBack: () -> Unit, go: (String) -> Unit, onTest: (Song) -> U
             busy = true
             Work.run({ Library.testTune() }) { r -> busy = false; r.onSuccess { Library.save(it); onTest(it) }.onFailure { error = "${it.message ?: it}" } }
         }
+    }
+    Card("Open source") {
+        Note("YourBeat is built with these. Tap one to read its license.")
+        for (o in OpenSource.entries) Text(o.label, Modifier.fillMaxWidth().clickable(role = Role.Button) { go("license/${o.name}") }.padding(vertical = 10.dp))
     }
     error?.let { Message(it) { error = null } }
     Text(versionText, Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)

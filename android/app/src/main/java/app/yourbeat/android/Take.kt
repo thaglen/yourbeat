@@ -19,19 +19,23 @@ import kotlin.math.max
  * Records the mic to a file at the song's sample rate, and notes when the first sample was heard. [onBlock] runs on the
  * recording thread about 40 times a second. The app must have been allowed to use the mic.
  */
-class MicRecorder(context: Context, private val file: File, private val onBlock: () -> Unit = {}) {
+class MicRecorder(context: Context, val file: File, private val onBlock: () -> Unit = {}) {
     private val source: AudioRecord
     private val worker: Thread
     @Volatile private var running = true
+    @Volatile private var rough = 0L
     private val zeros = ArrayList<Long>()       // estimates of when the recording began
 
+    /** True when it ended early because the file couldn't be written. */
+    @Volatile var failed = false
+        private set
     @Volatile var level = 0f
         private set
     @Volatile var frames = 0
         private set
 
     /** When the first sample was heard, on the System.nanoTime clock. Known once it has stopped. */
-    val zero: Long get() = zeros.sorted()[zeros.size / 2]
+    val zero: Long get() = zeros.sorted().getOrElse(zeros.size / 2) { rough }
 
     init {
         // without the phone's voice processing where possible, because it treats music as noise
@@ -39,7 +43,7 @@ class MicRecorder(context: Context, private val file: File, private val onBlock:
         source = open(if (raw) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION)
         source.startRecording()
         if (source.recordingState != AudioRecord.RECORDSTATE_RECORDING) { source.release(); throw GameProblem("The microphone is in use by another app.") }
-        worker = thread(name = "mic", priority = Thread.MAX_PRIORITY) { work() }
+        worker = thread(name = "mic", priority = Thread.MAX_PRIORITY) { try { work() } catch (e: java.io.IOException) { failed = true } }
     }
 
     @SuppressLint("MissingPermission")
@@ -55,7 +59,6 @@ class MicRecorder(context: Context, private val file: File, private val onBlock:
         val block = ShortArray(1024)
         val stamp = AudioTimestamp()
         fun at(frame: Long, nanos: Long) = nanos - frame * 1_000_000_000L / SAMPLE_RATE
-        var rough = 0L
         PcmWriter(file).use { out ->
             while (running) {
                 val n = source.read(block, 0, block.size)
@@ -69,7 +72,6 @@ class MicRecorder(context: Context, private val file: File, private val onBlock:
                 onBlock()
             }
         }
-        if (zeros.isEmpty()) zeros.add(rough)
     }
 
     fun stop() {

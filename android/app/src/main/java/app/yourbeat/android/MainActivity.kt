@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         Game.active?.finish()
+        Recording.stop()
     }
 }
 
@@ -90,6 +91,8 @@ private fun Root() {
                     route == "settings" -> SettingsScreen(::back, ::go, ::test)
                     route == "storage" -> StorageScreen(::back)
                     route == "log" -> LogScreen(::back)
+                    route == "record" -> RecordScreen(::back) { stack = "library\nsong/${it.id}" }
+                    route.startsWith("license/") -> LicenseScreen(OpenSource.valueOf(route.removePrefix("license/")), ::back)
                     route == "scores" -> ScoresScreen(::back)
                     else -> LibraryScreen(::go, ::test)
                 }
