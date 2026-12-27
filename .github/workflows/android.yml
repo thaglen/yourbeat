@@ -40,10 +40,12 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
           (yes || true) | "$SDK/sdkmanager" "emulator" "platform-tools" "system-images;android-31;google_apis;x86_64" > /dev/null
           echo no | "$SDK/avdmanager" create avd -n phone -k "system-images;android-31;google_apis;x86_64" -d pixel_4
-          printf 'hw.ramSize=6144\ndisk.dataPartition.size=6G\n' >> "$HOME/.android/avd/phone.avd/config.ini"
+          printf 'hw.ramSize=6144\ndisk.dataPartition.size=6G\n' >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
           "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 6144 -cores 4 > emulator.log 2>&1 &
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
