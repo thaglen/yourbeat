@@ -211,6 +211,8 @@ enum GameScorer {
         var flux: [Float] = []
         var chroma: [[Float]] = []
         var rms: [Float] = []
+        /// The loudness added up over all pitches, which a rumble or a hum changes less than `rms`.
+        var body: [Float] = []
         var hopSec: Double = 0
     }
 
@@ -258,7 +260,10 @@ enum GameScorer {
 
             let refOn = onsets(fT, minRel: 0.08)
             let backOn = onsets(fB, minRel: 0.08)
-            let micOn = onsets(fM, minRel: 0.12)
+            guard audible(fM) else {
+                return .failure(GameError.msg("YourBeat couldn't hear you play. Move the phone closer to your instrument and try again."))
+            }
+            let micOn = onsets(fM, minRel: 0.12).filter { getsLouder(fM, at: $0) }
 
             // map song onsets into mic time through each piece (keeping the song frame of each)
             func toMic(_ songOnsets: [Double]) -> [(mic: Double, frame: Int64)] {
@@ -459,7 +464,7 @@ enum GameScorer {
         var frame = [Float](repeating: 0, count: N)
         var prev = [Float](repeating: 0, count: half)
         let frames = (x.count - N) / hop + 1
-        F.flux.reserveCapacity(frames); F.chroma.reserveCapacity(frames); F.rms.reserveCapacity(frames)
+        F.flux.reserveCapacity(frames); F.chroma.reserveCapacity(frames); F.rms.reserveCapacity(frames); F.body.reserveCapacity(frames)
         for f in 0..<frames {
             let o = f * hop
             x.withUnsafeBufferPointer { xp in
@@ -469,20 +474,39 @@ enum GameScorer {
             vDSP_svesq(frame, 1, &sq, vDSP_Length(N))
             for i in 0..<half { re[i] = frame[2 * i]; im[i] = frame[2 * i + 1] }
             dft.transform(inputReal: re, inputImaginary: im, outputReal: &oRe, outputImaginary: &oIm)
-            var flux: Float = 0
+            var flux: Float = 0, body: Float = 0
             var ch = [Float](repeating: 0, count: 12)
             for k in 1..<half {
                 let m = (oRe[k] * oRe[k] + oIm[k] * oIm[k]).squareRoot()
                 let lm = log1p(m)
                 flux += max(0, lm - prev[k])
                 prev[k] = lm
+                body += m
                 if pc[k] >= 0 { ch[pc[k]] += m * m }
             }
             F.flux.append(flux)
+            F.body.append(body)
             F.chroma.append(ch)
             F.rms.append((sq / Float(N)).squareRoot())
         }
         return F
+    }
+
+    /// Whether a recording has playing in it, not only the steady noise of a quiet room.
+    static func audible(_ f: Features) -> Bool {
+        guard !f.body.isEmpty else { return false }
+        let body = f.body.sorted(), rms = f.rms.sorted()
+        let high = body.count * 95 / 100
+        return rms[high] > 0.001 && body[high] > 1.4 * body[body.count / 10]
+    }
+
+    /// A played note makes the sound louder, which the ripples in background noise don't.
+    static func getsLouder(_ f: Features, at time: Double) -> Bool {
+        let i = min(f.body.count - 1, Int(time / f.hopSec))
+        guard i > 0 else { return false }
+        let before = f.body[max(0, i - 8)..<i].min() ?? .infinity
+        let after = f.body[i...min(f.body.count - 1, i + 6)].max() ?? 0
+        return after > 1.15 * before
     }
 
     /// Onset times in seconds: peaks of the flux above a local average.

@@ -18,12 +18,8 @@ struct ModelSpec {
     /// 3.9 s windows: needs less memory, for iPhones with less headroom.
     static let lite = ModelSpec(file: "htdemucs_6s_seg3p9.onnx", segment: 171_990, size: 251_447_651, label: "low memory")
 
-    /// Peak memory each model needs while splitting (measured in the simulator, plus margin).
-    var neededBytes: UInt64 { self.file == ModelSpec.full.file ? ModelSpec.fullNeed : ModelSpec.liteNeed }
-    // Simulator peaks were 2.0 GB (full) and 1.1 GB (lite); a real iPhone used about 1.35x the
-    // simulator figure for the original model, so leave that much headroom.
-    static let fullNeed: UInt64 = 3_000 * 1_048_576
-    static let liteNeed: UInt64 = 1_600 * 1_048_576
+    /// The `low_memory` level for ORTBridge. The 7.8 s model only fits on an iPhone with graph optimization off.
+    var memoryLevel: Int32 { file == ModelSpec.full.file ? 2 : 1 }
 
     /// Picks the best model that fits in the memory iOS lets this app use right now.
     static func choose() -> ModelSpec { SplitMode.current == .full ? .full : .lite }
@@ -114,8 +110,9 @@ final class Separator: NSObject, URLSessionDownloadDelegate {
 
     struct Result { var seconds: Double; var bpm: Double?; var beatOffset: Int64; var peakMB: Int }
 
-    func separate(songId: String, length: Int64, memoryLevel: Int32 = 1, progress: @escaping (Phase) -> Void) throws -> Result {
+    func separate(songId: String, length: Int64, memoryLevel: Int32? = nil, progress: @escaping (Phase) -> Void) throws -> Result {
         let t0 = Date()
+        let memoryLevel = memoryLevel ?? spec.memoryLevel
         progress(.loading)
         var errBuf = [CChar](repeating: 0, count: 1024)
         let threads = Int32(max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2)))

@@ -161,6 +161,25 @@ jobs:
               if th.get('triggered'): show(th['frames'])
           PY
           done
+  publish-test:
+    # branch builds go to their own page once every test has passed; "latest-ios" stays the build from main
+    if: startsWith(github.ref, 'refs/heads/claude/')
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: YourBeat-ipa
+          path: ios
+      - name: Publish a test build to the "ios-test" release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(sed -nE 's/.*MARKETING_VERSION: "(.*)".*/\1/p' ios/project.yml); B=$(sed -nE 's/.*CURRENT_PROJECT_VERSION: "(.*)".*/\1/p' ios/project.yml)
+          gh release delete ios-test --yes --cleanup-tag || true
+          gh release create ios-test ios/YourBeat.ipa --target "$GITHUB_SHA" --title "YourBeat iOS test build ($V, build $B)" \
+            --notes "Unsigned test build for Sideloadly. INSTALL-iOS.md in this repository has the steps. Commit ${GITHUB_SHA::7}." --prerelease
   screenshots:
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 75

@@ -24,14 +24,14 @@ final class SeparatorTests: XCTestCase {
         return (id, frames)
     }
 
-    private func run(_ spec: ModelSpec, seconds: Double, level: Int32 = 1) async throws {
+    private func run(_ spec: ModelSpec, seconds: Double, level: Int32? = nil) async throws -> Separator.Result {
         let (id, frames) = try makeSong(seconds: seconds)
         defer { try? FileManager.default.removeItem(at: Paths.dir(id)) }
         let sep = Separator(spec: spec)
         try await sep.ensureModel(progress: { _ in })
         XCTAssertTrue(sep.modelReady)
         let result = try await Task.detached { try sep.separate(songId: id, length: Int64(frames), memoryLevel: level, progress: { _ in }) }.value
-        print("[\(spec.label), level \(level)] split of \(Int(seconds)) s took \(Int(result.seconds)) s, bpm \(result.bpm ?? 0), peak memory \(result.peakMB) MB")
+        print("[\(spec.label), level \(level ?? spec.memoryLevel)] split of \(Int(seconds)) s took \(Int(result.seconds)) s, bpm \(result.bpm ?? 0), peak memory \(result.peakMB) MB")
         var energy: [Double] = []
         for k in 0..<6 {
             let f = try AVAudioFile(forReading: Paths.stem(id, k))
@@ -47,10 +47,16 @@ final class SeparatorTests: XCTestCase {
         let total = energy.reduce(0, +)
         XCTAssertGreaterThan(total, 1, "stems are silent")
         XCTAssertGreaterThan(energy[Stem.drums.rawValue] + energy[Stem.bass.rawValue], total * 0.6)
+        return result
     }
 
-    func testFullModel() async throws { try await run(.full, seconds: 20) }
-    func testLiteModel() async throws { try await run(.lite, seconds: 20) }
+    /// Best quality must stay well under what iOS allows an app (about 3.5 GB on an iPhone 17 Pro Max, less on others).
+    func testFullModel() async throws {
+        let r = try await run(.full, seconds: 20)
+        XCTAssertLessThan(r.peakMB, 2000)
+    }
+    func testLiteModel() async throws { _ = try await run(.lite, seconds: 20) }
+    func testLiteModelWithoutGraphOptimization() async throws { _ = try await run(.lite, seconds: 20, level: 2) }
 
     func testTempoFromMix() throws {
         let (id, _) = try makeSong(seconds: 20)   // kick every 0.5 s = 120 BPM
