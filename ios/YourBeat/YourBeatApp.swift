@@ -702,7 +702,7 @@ struct SettingsView: View {
                 SplitModePicker()
                 NavigationLink { SplitLogView() } label: { Label("Last split log", systemImage: "doc.text.magnifyingglass") }
             } header: { Text("Splitting") } footer: {
-                Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and more memory, and iOS may stop it.")
+                Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and takes longer. If iOS stops it for using too much memory, YourBeat goes back to Low memory.")
             }
             LyricsEngineSection()
             Section {
