@@ -98,7 +98,7 @@ final class PlayerEngine: ObservableObject {
         timeline.append(seg)
         if timeline.count > 400 { timeline.removeFirst(timeline.count - 400) }
     }
-    static var nowSec: Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
+    nonisolated static var nowSec: Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
     private(set) var rate = 1.0
     private(set) var semitones = 0
 
