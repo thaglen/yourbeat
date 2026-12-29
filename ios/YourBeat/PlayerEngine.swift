@@ -296,6 +296,8 @@ final class PlayerEngine: ObservableObject {
         lineUpSoon()
     }
 
+    var positions: [Int64] { tracks.compactMap(\.position) }
+
     /// How far apart the tracks are, in song frames; nil when it can't be measured.
     var spread: Int64? {
         var best: Int64?
@@ -401,6 +403,10 @@ final class PlayerEngine: ObservableObject {
         isPlaying = false
     }
 
+    /// Seconds between telling the tracks to start and the start itself, and how much of it was left at the last start.
+    private var headStart = 0.08
+    private(set) var startMargin = 0.0
+
     /// Called just before the tracks start; tests use it to stop the engine at the worst moment.
     var beforePlay: ((AVAudioEngine) -> Void)?
 
@@ -467,7 +473,7 @@ final class PlayerEngine: ObservableObject {
                 }
             }
         }
-        let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08))
+        let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: headStart))
         beforePlay?(engine)
         var nodes = all.map(\.0)
         if leadFrames > 0 { nodes += [countInTrack?.node].compactMap { $0 } }
@@ -477,6 +483,15 @@ final class PlayerEngine: ObservableObject {
             pausedFrame = from
             wantsNewEngine = true
             if attempt < 3 { start(from: from, countIn: countIn, attempt: attempt + 1) }
+            return
+        }
+        startMargin = AVAudioTime.seconds(forHostTime: when.hostTime) - PlayerEngine.nowSec
+        if startMargin < 0.01, headStart < 0.5, !offline {
+            // Telling the tracks to start took so long that the last ones were told too late, and they would lag
+            // behind the others. Start again with more time.
+            headStart *= 2.5
+            wantsNewEngine = true
+            start(from: from, countIn: countIn, attempt: attempt)
             return
         }
         mark(PlaySegment(hostSec: AVAudioTime.seconds(forHostTime: when.hostTime), startFrame: from, leadFrames: leadFrames,
