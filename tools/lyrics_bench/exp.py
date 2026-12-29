@@ -33,6 +33,9 @@ CFG={
  'b30v':dict(src=.3,maxtok=440,repeat=loop_strict,ch=dict(thr_abs=.005,rel=.05,bridge=10)),
  'b30f':dict(src=.3,maxtok=440,repeat=loop_strict,fall=1),
  'b30vf':dict(src=.3,maxtok=440,repeat=loop_strict,fall=1,ch=dict(thr_abs=.005,rel=.05,bridge=10)),
+ 'r30':dict(src=.3,maxtok=440,repeat=loop_strict,repair=1),
+ 'r30v':dict(src=.3,maxtok=440,repeat=loop_strict,repair=1,ch=dict(thr_abs=.005,rel=.05,bridge=10)),
+ 'r100':dict(src=1.,maxtok=440,repeat=loop_strict,repair=1),
  'fall':dict(maxtok=440,repeat=loop_strict,fall=1),
 }
 IDX={v:i for i,v in list(enumerate(vocab[:50257]))[::-1] if v}
@@ -43,11 +46,48 @@ def tok(s):
     return o
 def title(n):
     x=n.replace('_',' ').split(' - '); return x[-1].strip()+' by '+x[0].strip()   # files are mostly Artist - Title
+def voiced(a,s,e,thr):  # seconds of singing in a[s:e]
+    F=(e-s)//800; r=np.sqrt((a[s:s+F*800].reshape(F,800)**2).mean(1)); return float((r>thr).sum()*.05)
+def nwords(toks): return len(words([t for t in toks if t[0]<TB]))
+def suspect(toks,why,vo):
+    if why!='eot': return True
+    n=nwords(toks); return comp(toks)>2.6 or avg(toks)<-1 or (vo>3 and n/vo<.6)
+def quality(toks,why,vo):  # higher is better
+    n=min(nwords(toks)/max(vo,1),2.); return avg(toks)+.8*min(n,1.)-(1.5 if why!='eot' or comp(toks)>2.6 else 0)
+def repair(a,y,s,e,thr,c,depth,st,first=None):
+    '''read a[s:e]; if the result looks wrong, read it again in two halves cut at a quiet moment'''
+    T=(e-s)/16000; vo=voiced(a,s,e,thr); X=encode(y[s:e]); toks,why=greedy(X,T,**c); st['enc']+=1
+    if not suspect(toks,why,vo): return [(s,e,toks,why)]
+    if depth and T>8:
+        lo=s+int((e-s)*.35); hi=s+int((e-s)*.65); F=(hi-lo)//800; r=np.sqrt((a[lo:lo+F*800].reshape(F,800)**2).mean(1)); r=np.convolve(np.pad(r,2,mode='edge'),np.ones(5)/5,'valid')
+        cut=lo+int(np.argmin(r))*800+400
+        h=repair(a,y,s,cut,thr,c,depth-1,st)+repair(a,y,cut,e,thr,c,depth-1,st)
+        w=[max(.1,voiced(a,p,q,thr)) for p,q,_,_ in h]; Q=sum(quality(t,x,v)*v for (p,q,t,x),v in zip(h,w))/sum(w)
+        if Q>quality(toks,why,vo): return h
+    return [(s,e,toks,why)]
+def trim(toks):
+    '''a stuck reading keeps only the first few copies of what it repeats'''
+    ids=[t for t,_ in toks]; tx=[i for i,t in enumerate(ids) if t<EOT]; t=[ids[i] for i in tx]
+    for k in range(1,13):
+        n=len(t)//k; m=0
+        while (m+2)*k<=len(t) and t[len(t)-(m+1)*k:len(t)-m*k]==t[len(t)-(m+2)*k:len(t)-(m+1)*k]: m+=1
+        if m>=6 and (m+1)*k>=24: return toks[:tx[len(t)-(m+1-4)*k]]
+    return toks
 def run(cfg,n,tag='lite',save=True):
     c=dict(CFG[cfg]); a=np.load(f'stem/{n}.{tag}.npy'); P=chunks(a,**c.pop('ch',{})); src=c.pop('src',None); fall=c.pop('fall',0); ti=c.pop('title',0); pv=c.pop('prev',0); last=[]
     y=a if src is None else mix16(n) if src=='mix' else blend(a,mix16(n),src)
     if src=='mix': y=np.pad(y,(0,max(0,len(a)-len(y))))
     out=[]; rng=np.random.default_rng(0)
+    if c.pop('repair',0):
+        thr=max(.01,np.sort(np.sqrt((a[:len(a)//800*800].reshape(-1,800)**2).mean(1)))[int(len(a)//800*.95)]*.12); st=dict(enc=0)
+        for s,e in P:
+            for p,q,t,x in repair(a,y,s,e,thr,c,2,st):
+                if x!='eot': t=trim(t)
+                if avg(t)<-1.2: t=[]
+                out.append(dict(s=p,e=q,toks=t,why=x,avg=avg(t),comp=comp(t)))
+        print(n[:20],len(P),'pieces',st['enc'],'encodes')
+        if save: json.dump(out,open(f'res/{cfg}.{tag}.{n}.json','w'))
+        return out
     for s,e in P:
         secs=(e-s)/16000; X=encode(y[s:e])
         if ti: c['prompt']=[50362]+tok(' '+title(n)+'.')+last
