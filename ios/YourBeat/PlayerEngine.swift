@@ -45,6 +45,10 @@ final class PlayerEngine: ObservableObject {
     private(set) var engine = AVAudioEngine()
     private var mix = AVAudioMixerNode()
     private let offline: Bool
+    /// The next start gets a new engine: after a finished song, an audio change or a failed start, the old one can
+    /// refuse to play, or run without sound. Opening the song again always helped, because that made a new engine.
+    private var wantsNewEngine = false
+    private var engineUsed = false
     private var tracks: [Track] = []
     private var files: [AVAudioFile] = []
     private var clickTrack: Track?
@@ -115,6 +119,8 @@ final class PlayerEngine: ObservableObject {
         for t in allTracks { t.node.stop() }
         engine.stop()
         engine = AVAudioEngine()
+        wantsNewEngine = false
+        engineUsed = false
         if offline { try? engine.enableManualRenderingMode(.offline, format: floatStereo, maximumFrameCount: 4096) }
         mix = AVAudioMixerNode()
         engine.attach(mix)
@@ -372,9 +378,7 @@ final class PlayerEngine: ObservableObject {
     func seek(to frame: Int64) {
         let f = min(max(0, frame), length)
         if isPlaying, f >= playableEnd - 1 {
-            // skipped to the very end: that's a finished song
-            pausedFrame = 0
-            stopNodes()
+            finished()  // skipped to the very end
         } else if isPlaying { start(from: f, countIn: nil) } else { pausedFrame = f }
         updateNowPlaying()
     }
@@ -396,8 +400,10 @@ final class PlayerEngine: ObservableObject {
         let from = PlayerEngine.startPoint(requested, end: playableEnd)
         stopNodes()
         if !offline { PlayerEngine.activateSession() }
+        if wantsNewEngine || (engineUsed && !engine.isRunning) { buildEngine() }
         if !engine.isRunning {
             engine.prepare()
+            engineUsed = true
             do { try engine.start() } catch {
                 pausedFrame = from
                 // an engine that won't start stays that way, so try once with a new one
@@ -460,6 +466,7 @@ final class PlayerEngine: ObservableObject {
             // iOS stopped the engine since the check above: start it again, or stay paused at this spot
             stopNodes()
             pausedFrame = from
+            wantsNewEngine = true
             if attempt < 3 { start(from: from, countIn: countIn, attempt: attempt + 1) }
             return
         }
@@ -474,6 +481,7 @@ final class PlayerEngine: ObservableObject {
     private func finished() {
         pausedFrame = 0
         stopNodes()
+        wantsNewEngine = true
     }
 
     /// Makes sure that "playing" means the song is moving. If it stands still, a new engine takes over from the same
@@ -490,6 +498,10 @@ final class PlayerEngine: ObservableObject {
                 guard !Task.isCancelled, let self, self.isPlaying, self.generation == gen else { return }
                 _ = self.currentFrame  // remembers the place, also while the screen is locked
                 let now = self.tracks.first?.position ?? 0
+                if self.loop == nil, now - self.leadFrames > self.playableEnd - self.startFrame + Int64(kSampleRate) {
+                    self.finished()  // past the end, and iOS never said so
+                    return
+                }
                 if now > last { last = now; self.rescues = 0; continue }
                 self.standsStill()
                 return
@@ -528,6 +540,7 @@ final class PlayerEngine: ObservableObject {
         let countIn = leadFrames > 0 && pos == startFrame ? countInUsed : nil
         stopNodes()
         pausedFrame = pos
+        wantsNewEngine = true
         if wasPlaying { start(from: pos, countIn: countIn) }
     }
 }

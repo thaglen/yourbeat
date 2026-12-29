@@ -239,8 +239,13 @@ final class PlayerEngineTests: XCTestCase {
         for _ in 0..<100 where p.isPlaying { try await Task.sleep(nanoseconds: 100_000_000) }
         if p.isPlaying { p.pause(); throw XCTSkip("player test skipped: this simulator doesn't play audio in real time") }
         XCTAssertEqual(p.currentFrame, 0)
+        // the second time gets a new engine, as if the song had been opened again, and really moves
+        let old = p.engine
         p.play(countIn: nil)
         XCTAssertTrue(p.isPlaying)
+        XCTAssertFalse(p.engine === old)
+        let again = try await moves(p)
+        XCTAssertTrue(again)
         p.pause()
     }
 }
