@@ -1,0 +1,56 @@
+"""exp.py CONFIG songs... : decode with a config, save per-piece candidates and score"""
+import sys,json,time,zlib,soundfile as sf,soxr; from wh import *
+def loop_strict(t):
+    # stuck only if the last 30+ text tokens are one unit (<=12 tokens) over and over, 8 times or more
+    t=[x for x in t if x<EOT]
+    for k in range(1,13):
+        n=max(8,-(-30//k)); q=t[-n*k:]
+        if len(q)==n*k and all(q[i*k:i*k+k]==q[:k] for i in range(n)): return True
+    return False
+def comp(toks):
+    s=b''.join(vocab[t] for t,_ in toks if t<EOT); return len(s)/max(1,len(zlib.compress(s))) if s else 0
+def avg(toks): return float(np.mean([p for _,p in toks])) if toks else -9
+def mix16(n):
+    f=f'stem/{n}.mix.npy'
+    if not os.path.exists(f):
+        x,_=sf.read(f'mix/{n}.wav',dtype='float32',always_2d=True); m=x.mean(1); np.save(f,soxr.resample(m*(.9/abs(m).max()),44100,16000).astype(np.float32))
+    return np.load(f)
+def blend(st,mx,g):  # stem + g * mix; both peak 0.9
+    k=min(len(st),len(mx)); y=st[:k]+g*mx[:k]; return (y*.9/max(.9,abs(y).max())).astype(np.float32)
+CFG={
+ 'base':dict(),
+ 'nolimit':dict(maxtok=440,repeat=loop_strict),
+ 'mix':dict(src='mix',maxtok=440,repeat=loop_strict),
+ 'b30':dict(src=.3,maxtok=440,repeat=loop_strict),
+ 'b10':dict(src=.1,maxtok=440,repeat=loop_strict),
+ 'vad':dict(maxtok=440,repeat=loop_strict,ch=dict(thr_abs=.005,rel=.05,bridge=10)),
+ 'short':dict(maxtok=440,repeat=loop_strict,ch=dict(maxs=15)),
+ 'fall':dict(maxtok=440,repeat=loop_strict,fall=1),
+}
+def run(cfg,n,tag='lite',save=True):
+    c=dict(CFG[cfg]); a=np.load(f'stem/{n}.{tag}.npy'); P=chunks(a,**c.pop('ch',{})); src=c.pop('src',None); fall=c.pop('fall',0)
+    y=a if src is None else mix16(n) if src=='mix' else blend(a,mix16(n),src)
+    if src=='mix': y=np.pad(y,(0,max(0,len(a)-len(y))))
+    out=[]; rng=np.random.default_rng(0)
+    for s,e in P:
+        secs=(e-s)/16000; X=encode(y[s:e]); toks,why=greedy(X,secs,**c)
+        if fall:
+            best=(toks,why)
+            for T in (.2,.4,.6,.8):
+                if why=='eot' and comp(best[0])<2.6 and avg(best[0])>-1: break
+                t2,w2=greedy(X,secs,temp=T,rng=rng,**c)
+                if (w2=='eot',avg(t2) if comp(t2)<2.6 else -5)>(best[1]=='eot',avg(best[0]) if comp(best[0])<2.6 else -5): best=(t2,w2)
+                why=best[1]
+            toks,why=best
+        out.append(dict(s=s,e=e,toks=toks,why=why,avg=avg(toks),comp=comp(toks)))
+    if save: json.dump(out,open(f'res/{cfg}.{tag}.{n}.json','w'))
+    return out
+def text(out): return ' '.join(w for p in out for s in segs([tuple(t) for t in p['toks']],(p['e']-p['s'])/16000) for w,_ in s[2])
+if __name__=='__main__':
+    cfg=sys.argv[1]; tag=os.environ.get('TAG','lite')
+    for n in sys.argv[2:] or [l.strip() for l in open('names.txt') if l.strip()]:
+        f=f'res/{cfg}.{tag}.{n}.json'; t0=time.time()
+        o=json.load(open(f)) if os.path.exists(f) else run(cfg,n,tag)
+        r=ref(n); S,Dd,I,_=align(r,norm(text(o)))
+        print(f"WER app-{cfg}|{n}|{S}|{Dd}|{I}|{len(r)}",flush=True); print("HYP "+json.dumps(dict(m="app-"+cfg,n=n,o=[dict(p,toks=[(t,round(q,2)) for t,q in p["toks"]]) for p in o])),flush=True)
+        print(f"{cfg:8} {n[:26]:26} {(S+Dd+I)/len(r):.3f} S{S} D{Dd} I{I} /{len(r)} {[(round(p['s']/16000),round(p['e']/16000),len(p['toks']),p['why'],round(p['avg'],2)) for p in o if p['why']!='eot' or p['avg']<-.7]} {time.time()-t0:.0f}s",flush=True)
