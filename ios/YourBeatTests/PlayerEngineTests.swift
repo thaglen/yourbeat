@@ -163,8 +163,9 @@ final class PlayerEngineTests: XCTestCase {
             let joined = [before.last!] + muted + back
             let step = zip(joined, joined.dropFirst()).map { abs($0 - $1) }.max() ?? 0
             print("player test: speed \(rate): silent after \(Double(lastSound) / 44.1) ms, back after \(Double(firstSound) / 44.1) ms, largest step \(step / loud) of the level")
-            XCTAssertLessThan(lastSound, 1100)   // 25 ms
-            XCTAssertLessThan(firstSound, 1100)
+            // The mixer fades over about 25 ms so there's no click. The speed effect alone holds 93 ms or more.
+            XCTAssertLessThan(lastSound, 2205)   // 50 ms
+            XCTAssertLessThan(firstSound, 2205)
             XCTAssertLessThan(step / loud, 0.2)  // no click (the tone itself moves 0.05 per sample)
         }
     }
