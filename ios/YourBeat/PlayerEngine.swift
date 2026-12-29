@@ -49,6 +49,8 @@ final class PlayerEngine: ObservableObject {
     /// refuse to play, or run without sound. Opening the song again always helped, because that made a new engine.
     private var wantsNewEngine = false
     private var engineUsed = false
+    /// The speed or key changed since this engine started, so its effects may no longer be in step (see lineUpSoon).
+    private var mayBeApart = false
     private var tracks: [Track] = []
     private var files: [AVAudioFile] = []
     private var clickTrack: Track?
@@ -121,6 +123,7 @@ final class PlayerEngine: ObservableObject {
         engine = AVAudioEngine()
         wantsNewEngine = false
         engineUsed = false
+        mayBeApart = false
         if offline { try? engine.enableManualRenderingMode(.offline, format: floatStereo, maximumFrameCount: 4096) }
         mix = AVAudioMixerNode()
         engine.attach(mix)
@@ -257,7 +260,7 @@ final class PlayerEngine: ObservableObject {
     func setClick(url: URL?) {
         let wasPlaying = isPlaying
         let pos = currentFrame
-        if wasPlaying { stopNodes() }
+        if wasPlaying { stopNodes(); wantsNewEngine = true }  // so the new click is in step with the rest
         clickTrack?.remove(from: engine)
         clickTrack = nil; clickFile = nil
         if let url, let f = try? AVAudioFile(forReading: url) {
@@ -278,6 +281,7 @@ final class PlayerEngine: ObservableObject {
 
     func setClickVolume(_ v: Float) { clickVolume = v; clickTrack?.fader.outputVolume = v }
     func setTempo(_ t: Double) {
+        if t == rate { return }  // a slider reports the same step many times
         let pos = currentFrame
         rate = t
         for x in allTracks { x.pitch.rate = Float(t) }
@@ -286,6 +290,7 @@ final class PlayerEngine: ObservableObject {
         updateNowPlaying()
     }
     func setSemitones(_ s: Int) {
+        if s == semitones { return }
         semitones = s
         for x in allTracks { x.pitch.pitch = Float(s * 100) }
         lineUpSoon()
@@ -305,14 +310,18 @@ final class PlayerEngine: ObservableObject {
     }
 
     /// The tracks get a new speed one after another. If audio is rendered in between, one track is a few milliseconds
-    /// ahead from then on. So once the speed has settled, check, and start the tracks together again if needed.
+    /// ahead from then on, and the effects stay out of step even if the players start again. So once the speed has
+    /// settled, check, and carry on with a new engine if needed.
     private var lineUp: Task<Void, Never>?
     private func lineUpSoon() {
         lineUp?.cancel()
-        guard isPlaying, !offline else { return }
+        guard !offline, engineUsed else { return }
+        mayBeApart = true
+        guard isPlaying else { return }
         lineUp = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled, let self, self.isPlaying, !self.countingIn, let s = self.spread, s > 8 else { return }
+            guard !Task.isCancelled, let self, self.isPlaying, !self.countingIn, let s = self.spread else { return }
+            if s <= 8 { self.mayBeApart = false; return }
             self.start(from: self.currentFrame, countIn: nil)
         }
     }
@@ -400,7 +409,7 @@ final class PlayerEngine: ObservableObject {
         let from = PlayerEngine.startPoint(requested, end: playableEnd)
         stopNodes()
         if !offline { PlayerEngine.activateSession() }
-        if wantsNewEngine || (engineUsed && !engine.isRunning) { buildEngine() }
+        if wantsNewEngine || mayBeApart || (engineUsed && !engine.isRunning) { buildEngine() }
         if !engine.isRunning {
             engine.prepare()
             engineUsed = true
