@@ -123,7 +123,7 @@ def norm(s):
         for v in w.split():
             v=v.replace("'",''); 
             if v.endswith('in') and len(v)>4: v+='g'
-            if v: out.append(v)
+            if v and not re.fullmatch(r'(la|na|da|oh?|a+h+|u+h+|o+h+|h?m+|hu+h|e+h|whoa|woah|ye+a+h*|yea)+',v): out.append(v)  # sung sounds don't count
     return out
 def align(r,h):
     n,m=len(r),len(h); d=np.zeros((n+1,m+1),int); d[:,0]=range(n+1); d[0]=range(m+1)
