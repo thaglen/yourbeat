@@ -35,7 +35,9 @@ final class PlayerEngine: ObservableObject {
         }
         /// Song frames played since the start, or nil if the engine can't say.
         var position: Int64? {
-            guard let nt = node.lastRenderTime, let pt = node.playerTime(forNodeTime: nt) else { return nil }
+            // asking with a time that holds nothing raises an exception, which would close the app
+            guard let nt = node.lastRenderTime, nt.isSampleTimeValid || nt.isHostTimeValid,
+                  let pt = node.playerTime(forNodeTime: nt) else { return nil }
             return pt.sampleTime
         }
     }
@@ -441,7 +443,11 @@ final class PlayerEngine: ObservableObject {
                     guard isRef else { return }
                     Task { @MainActor in
                         guard let self, self.generation == gen else { return }
-                        self.finished()
+                        if self.engine.isRunning { self.finished(); return }
+                        // Not the end: iOS stopped the engine, which also reports every track as done. A phone call or
+                        // an audio change gets its own handling first; if neither came, carry on from here.
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        if self.generation == gen { self.standsStill() }
                     }
                 }
             }
@@ -482,6 +488,7 @@ final class PlayerEngine: ObservableObject {
             while true {
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 guard !Task.isCancelled, let self, self.isPlaying, self.generation == gen else { return }
+                _ = self.currentFrame  // remembers the place, also while the screen is locked
                 let now = self.tracks.first?.position ?? 0
                 if now > last { last = now; self.rescues = 0; continue }
                 self.standsStill()
