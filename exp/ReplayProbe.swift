@@ -51,6 +51,7 @@ final class ReplayProbe: XCTestCase {
             print("PROBE finish rate \(rate): finished \(fin) after \(took) replay \(again)")
         }
     }
+    private func schedule(_ n: AVAudioPlayerNode, _ f: AVAudioFile) { n.scheduleSegment(f, startingFrame: 0, frameCount: AVAudioFrameCount(length), at: nil, completionHandler: nil) }
     /// The same graph by hand, to see the clocks and the real sound.
     func testClocks() async throws {
         for rate: Float in [1, 0.5, 1.5] {
@@ -62,7 +63,7 @@ final class ReplayProbe: XCTestCase {
             e.prepare(); try e.start()
             let f = try AVAudioFile(forReading: url)
             for round in 0..<3 {
-                n.stop(); n.scheduleSegment(f, startingFrame: 0, frameCount: AVAudioFrameCount(length), at: nil)
+                n.stop(); schedule(n, f)
                 n.play(at: AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08)))
                 try await sleep(4)
                 let now = PlayerEngine.nowSec
