@@ -125,6 +125,115 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertTrue(after)
     }
 
+    // MARK: - the sound itself
+
+    private func render(_ p: PlayerEngine, frames: Int, block: Int = 512) throws -> [Float] {
+        let b = AVAudioPCMBuffer(pcmFormat: p.engine.manualRenderingFormat, frameCapacity: AVAudioFrameCount(block))!
+        var out: [Float] = []
+        while out.count < frames {
+            XCTAssertEqual(try p.engine.renderOffline(AVAudioFrameCount(block), to: b), .success)
+            out += UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength))
+        }
+        return out
+    }
+
+    private func sixTracks(offline: Bool) -> PlayerEngine {
+        let p = PlayerEngine(offline: offline)
+        p.load(trackURLs: Array(repeating: url, count: 6), clickURL: nil, length: length)
+        return p
+    }
+
+    /// Muting used to change the sound only after about 0.1 s, because the speed effect came after the volume.
+    func testMuteAndUnmuteAreHeardAtOnce() throws {
+        for rate in [1.0, 0.7] {
+            let p = sixTracks(offline: true)
+            p.setTempo(rate)
+            p.setGains([1, 0, 0, 0, 0, 0])
+            p.play(countIn: nil)
+            XCTAssertTrue(p.isPlaying)
+            let before = try render(p, frames: 30_000)
+            let loud = before.suffix(4000).map(abs).max() ?? 0
+            XCTAssertGreaterThan(loud, 0.005)
+            p.setGains([0, 0, 0, 0, 0, 0])
+            let muted = try render(p, frames: 8000)
+            let lastSound = muted.lastIndex { abs($0) > loud * 0.05 } ?? 0
+            p.setGains([1, 0, 0, 0, 0, 0])
+            let back = try render(p, frames: 8000)
+            let firstSound = back.firstIndex { abs($0) > loud * 0.5 } ?? back.count
+            let joined = [before.last!] + muted + back
+            let step = zip(joined, joined.dropFirst()).map { abs($0 - $1) }.max() ?? 0
+            print("player test: speed \(rate): silent after \(Double(lastSound) / 44.1) ms, back after \(Double(firstSound) / 44.1) ms, largest step \(step / loud) of the level")
+            XCTAssertLessThan(lastSound, 1100)   // 25 ms
+            XCTAssertLessThan(firstSound, 1100)
+            XCTAssertLessThan(step / loud, 0.2)  // no click (the tone itself moves 0.05 per sample)
+        }
+    }
+
+    /// Six speed effects at once have to be cheap enough for older phones.
+    func testSixTracksRenderFasterThanRealTime() throws {
+        let p = sixTracks(offline: true)
+        p.setTempo(0.8); p.setSemitones(1)
+        p.play(countIn: nil)
+        let t = PlayerEngine.nowSec
+        _ = try render(p, frames: Int(kSampleRate * 2))
+        let used = (PlayerEngine.nowSec - t) / 2
+        print("player test: six tracks use \(Int(used * 100))% of one core")
+        XCTAssertLessThan(used, 0.5)
+    }
+
+    // MARK: - never stuck
+
+    private func moves(_ p: PlayerEngine, within sec: Double = 4) async throws -> Bool {
+        let from = p.currentFrame
+        for _ in 0..<Int(sec * 20) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if p.isPlaying && p.currentFrame != from { return true }
+        }
+        return false
+    }
+
+    /// The engine dies without telling anyone: the song used to sit there "playing" until it was closed and opened again.
+    func testAPlayerThatStandsStillRecovers() async throws {
+        let p = try playing(from: 0)
+        let ok = try await moves(p)
+        if !ok { throw XCTSkip("player test skipped: this simulator doesn't play audio in real time") }
+        let dead = p.engine
+        p.engine.stop()
+        for _ in 0..<60 where p.engine === dead { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertFalse(p.engine === dead)
+        XCTAssertTrue(p.isPlaying)
+        let again = try await moves(p)
+        XCTAssertTrue(again)
+        p.pause()
+    }
+
+    func testStandingStillAtTheEndFinishesTheSong() throws {
+        let p = try playing(from: length - 1000)
+        p.standsStill()
+        XCTAssertFalse(p.isPlaying)
+        XCTAssertEqual(p.currentFrame, 0)
+    }
+
+    func testAPlayerThatNeverMovesStops() throws {
+        let p = try playing(from: 1000)
+        for _ in 0..<3 { p.standsStill() }
+        XCTAssertFalse(p.isPlaying)
+    }
+
+    func testTracksStayTogetherWhenTheSpeedChanges() async throws {
+        let p = sixTracks(offline: false)
+        p.setLoop((0, length))
+        p.play(countIn: nil)
+        if !p.isPlaying { throw XCTSkip("player test skipped: no audio output on this simulator") }
+        for i in 0..<60 { p.setTempo(i % 2 == 0 ? 0.5 : 1.3); try await Task.sleep(nanoseconds: 13_000_000) }
+        let raw = p.spread ?? -1
+        try await Task.sleep(nanoseconds: 900_000_000)
+        let settled = try XCTUnwrap(p.spread)
+        print("player test: tracks \(raw) frames apart during speed changes, \(settled) after")
+        XCTAssertLessThanOrEqual(settled, 8)
+        p.pause()
+    }
+
     func testFinishedSongGoesBackToTheStart() async throws {
         let p = try playing(from: length / 2)
         for _ in 0..<100 where p.isPlaying { try await Task.sleep(nanoseconds: 100_000_000) }

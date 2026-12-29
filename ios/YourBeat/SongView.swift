@@ -25,6 +25,7 @@ struct SongView: View {
     @State private var autoLyrics = false
     @State private var findingChords = false
     @State private var stage: StageMode?
+    @State private var saveSoon: Task<Void, Never>?
 
     enum StageMode: String, Identifiable { case karaoke, beat, bass, guitar, drums; var id: String { rawValue } }
 
@@ -423,8 +424,15 @@ struct SongView: View {
     }
 
     private func setMix(_ change: (inout MixState) -> Void) {
-        update { change(&$0.state) }
-        if let s = song { player.setGains(s.state.gains) }
+        guard !deleted, var s = song else { return }
+        change(&s.state)
+        player.setGains(s.state.gains)  // the sound first: saving takes long enough to notice
+        song = s
+        saveSoon?.cancel()
+        saveSoon = Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if !Task.isCancelled, !deleted, let s = song { library.save(s) }
+        }
     }
 
     // MARK: - speed & key
