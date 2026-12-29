@@ -163,7 +163,7 @@ jobs:
           done
   publish-test:
     # branch builds go to their own page once every test has passed; "latest-ios" stays the build from main
-    if: startsWith(github.ref, 'refs/heads/claude/')
+    if: startsWith(github.ref, 'refs/heads/claude/') && github.ref != 'refs/heads/claude/project-thread-rjd8nx'  # until PR 9 is out
     needs: [build, test]
     runs-on: ubuntu-latest
     steps:

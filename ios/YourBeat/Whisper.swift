@@ -6,7 +6,10 @@ import SwiftUI
 /// The model (about 800 MB, int8) is downloaded once from the project's "whisper-v1" release (tools/export_whisper.py).
 /// The vocal stem is cut at the quiet gaps between phrases into pieces of up to 28 s (stretches with no singing are
 /// skipped, which stops Whisper inventing words over instrumentals), and each piece is transcribed with timestamps,
-/// so each phrase becomes a lyric line with its own start time.
+/// so each phrase becomes a lyric line with its own start time. Whisper listens to the vocals with some of the full
+/// song mixed back in, which it understands better than bare vocals. A piece that comes back stuck in a loop, or with
+/// far too few words for the singing in it, is read again in two halves.
+/// tools/lyrics_bench measures all this on 20 songs with known lyrics; keep the two in step.
 enum Whisper {
     static let files = ["whisper_encoder.onnx", "whisper_decoder.onnx", "whisper_mel.bin", "whisper_vocab.bin", "whisper_config.json"]
     static let base = "https://github.com/thaglen/yourbeat/releases/download/whisper-v1/"
@@ -59,23 +62,122 @@ enum Whisper {
 
     struct Segment { var start: Double; var end: Double; var words: [(text: String, prob: Float)] }
 
-    /// Transcribes 16 kHz mono audio. `progress` gets (piece, pieces).
-    static func transcribe(_ audio: [Float], progress: @escaping @Sendable (Int, Int) -> Void) throws -> [Segment] {
-        let pieces = chunks(audio)
+    /// Transcribes a song. `vocals` (16 kHz mono) decides where there is singing; `listen` is the same stretch of time
+    /// as Whisper should hear it (see `blend`), or nil to use the bare vocals. `progress` gets (piece, pieces).
+    static func transcribe(_ vocals: [Float], listen: [Float]? = nil, progress: @escaping @Sendable (Int, Int) -> Void) throws -> [Segment] {
+        let pieces = chunks(vocals)
         if pieces.isEmpty { return [] }
+        var heard = listen ?? vocals
+        if heard.count < vocals.count { heard += [Float](repeating: 0, count: vocals.count - heard.count) }
         let engine = try Engine()
+        let level = singingLevel(vocals)
         var out: [Segment] = []
         for (k, p) in pieces.enumerated() {
             progress(k + 1, pieces.count)
-            let slice = Array(audio[p.0..<p.1])
-            let segs = try autoreleasepool { try engine.run(slice) }
-            let off = Double(p.0) / 16_000
-            let pieceEnd = Double(p.1 - p.0) / 16_000
-            for s in segs {
-                out.append(Segment(start: off + min(s.start, pieceEnd), end: off + min(max(s.end, s.start), pieceEnd), words: s.words))
+            for r in try read(engine, vocals, heard, p.0, p.1, level: level, depth: 2) {
+                let toks = r.stuck ? trimmed(r.tokens, eot: engine.cfg.eot) : r.tokens
+                if toks.isEmpty || average(toks) < -1.2 { continue }   // nothing but guesses
+                let off = Double(r.from) / 16_000, pieceEnd = Double(r.to - r.from) / 16_000
+                for s in engine.segments(toks, pieceSeconds: pieceEnd) {
+                    out.append(Segment(start: off + min(s.start, pieceEnd), end: off + min(max(s.end, s.start), pieceEnd), words: s.words))
+                }
             }
         }
         return out
+    }
+
+    /// The vocals with some of the full song added, kept under full scale. Both are 16 kHz mono with peaks near 0.9.
+    static func blend(vocals: [Float], song: [Float], amount: Float = songInVocals) -> [Float] {
+        var y = vocals
+        for i in 0..<min(vocals.count, song.count) { y[i] += amount * song[i] }
+        var peak: Float = 0
+        vDSP_maxmgv(y, 1, &peak, vDSP_Length(y.count))
+        if peak > 0.9 { var g = 0.9 / peak; vDSP_vsmul(y, 1, &g, &y, 1, vDSP_Length(y.count)) }
+        return y
+    }
+    static let songInVocals: Float = 0.3
+
+    // MARK: checking a reading
+
+    /// A token and the natural log of its probability.
+    typealias Token = (id: Int, logp: Float)
+    /// What Whisper made of one stretch of the song. `stuck`: it never reached the end, or repeats itself endlessly.
+    struct Reading { var from: Int; var to: Int; var tokens: [Token]; var stuck: Bool }
+
+    static func average(_ t: [Token]) -> Float { t.isEmpty ? -9 : t.reduce(0) { $0 + $1.logp } / Float(t.count) }
+
+    /// Reads a stretch. If the result looks wrong, reads it again in two halves cut at a quiet moment, and keeps the better one.
+    private static func read(_ engine: Engine, _ vocals: [Float], _ heard: [Float], _ from: Int, _ to: Int, level: Float, depth: Int) throws -> [Reading] {
+        let r = try autoreleasepool { try engine.read(Array(heard[from..<to])) }
+        let whole = Reading(from: from, to: to, tokens: r.tokens, stuck: r.stuck)
+        let sung = singing(vocals, from, to, level: level)
+        let words = engine.wordCount(r.tokens), loops = r.stuck || engine.repetitive(r.tokens)
+        guard suspicious(words: words, sung: sung, average: average(r.tokens), stuck: loops), depth > 0, to - from > 8 * 16_000 else { return [whole] }
+        let cut = quietCut(vocals, from, to)
+        let halves = try read(engine, vocals, heard, from, cut, level: level, depth: depth - 1)
+            + read(engine, vocals, heard, cut, to, level: level, depth: depth - 1)
+        var sum: Float = 0, weight: Float = 0
+        for h in halves {
+            let v = max(0.1, singing(vocals, h.from, h.to, level: level))
+            sum += v * quality(words: engine.wordCount(h.tokens), sung: v, average: average(h.tokens), stuck: h.stuck || engine.repetitive(h.tokens))
+            weight += v
+        }
+        return sum / weight > quality(words: words, sung: sung, average: average(r.tokens), stuck: loops) ? halves : [whole]
+    }
+
+    /// Stuck, mostly guesses, or far fewer words than the singing in it should give.
+    static func suspicious(words: Int, sung: Float, average: Float, stuck: Bool) -> Bool {
+        stuck || average < -1 || (sung > 3 && Float(words) / sung < 0.6)
+    }
+    static func quality(words: Int, sung: Float, average: Float, stuck: Bool) -> Float {
+        average + 0.8 * min(Float(words) / max(sung, 1), 1) - (stuck ? 1.5 : 0)
+    }
+
+    /// The loudness (50 ms RMS) above which the vocal stem counts as singing.
+    static func singingLevel(_ x: [Float]) -> Float {
+        let r = loudness(x, 0, x.count)
+        return r.isEmpty ? 0.01 : max(0.01, r.sorted()[Int(Double(r.count) * 0.95)] * 0.12)
+    }
+    private static func loudness(_ x: [Float], _ from: Int, _ to: Int) -> [Float] {
+        let hop = 800
+        return x.withUnsafeBufferPointer { p in
+            (0..<max(0, (to - from) / hop)).map { var r: Float = 0; vDSP_rmsqv(p.baseAddress! + from + $0 * hop, 1, &r, vDSP_Length(hop)); return r }
+        }
+    }
+    /// Seconds of singing in a stretch.
+    private static func singing(_ x: [Float], _ from: Int, _ to: Int, level: Float) -> Float {
+        Float(loudness(x, from, to).filter { $0 > level }.count) * 0.05
+    }
+    /// The quietest moment near the middle of a stretch.
+    static func quietCut(_ x: [Float], _ from: Int, _ to: Int) -> Int {
+        let n = to - from, lo = from + n * 35 / 100, hi = from + n * 65 / 100
+        let r = loudness(x, lo, hi)
+        guard r.count > 0 else { return from + n / 2 }
+        let smooth = r.indices.map { i in (i - 2...i + 2).reduce(Float(0)) { $0 + r[min(max($1, 0), r.count - 1)] } }
+        return lo + smooth.indices.min { smooth[$0] < smooth[$1] }! * 800 + 400
+    }
+
+    /// Whisper is stuck when the end of its text is one unit of up to 12 tokens over and over: at least 8 times and 30 tokens.
+    /// (Singers do repeat a hook 4 or 5 times, so fewer copies than that are real.)
+    static func repeating(_ text: [Int]) -> Bool {
+        for k in 1...12 {
+            let copies = max(8, (30 + k - 1) / k), n = copies * k
+            guard text.count >= n else { continue }
+            if (text.count - n + k..<text.count).allSatisfy({ text[$0] == text[$0 - k] }) { return true }
+        }
+        return false
+    }
+
+    /// A stuck reading keeps the first few copies of what it repeats.
+    static func trimmed(_ t: [Token], eot: Int) -> [Token] {
+        let at = t.indices.filter { t[$0].id < eot }, n = at.count
+        for k in 1...12 where n > k {
+            var same = 0
+            while same < n - k, t[at[n - 1 - same]].id == t[at[n - 1 - same - k]].id { same += 1 }
+            let copies = same / k + 1
+            if copies >= 7 && copies * k >= 24 { return Array(t[..<at[n - (copies - 4) * k]]) }
+        }
+        return t
     }
 
     /// Pieces of up to 28 s that start just before singing and end in a quiet gap. Silent stretches are left out.
@@ -208,8 +310,8 @@ enum Whisper {
             return out
         }
 
-        /// Transcribes one piece (up to 30 s) with timestamps.
-        func run(_ audio: [Float]) throws -> [Segment] {
+        /// Reads one piece (up to 30 s) with timestamps.
+        func read(_ audio: [Float]) throws -> (tokens: [Token], stuck: Bool) {
             let L = cfg.layers, H = cfg.heads, HD = cfg.head_dim, C = cfg.cache, V = cfg.vocab
             let i64 = { (x: Int) in Int64(x) }
             let feats = Buffer(features(audio), zero: Float(0))
@@ -222,10 +324,11 @@ enum Whisper {
             let logits = Buffer(count: V, zero: Float(0))
             var input = [cfg.sot, cfg.en, cfg.transcribe]
             var offset = 0
-            var out: [(Int, Float)] = []
+            var out: [Token] = []
+            var stuck = true   // until it says it has finished
             let pieceSteps = min(Int((Double(audio.count) / 16_000 / 0.02).rounded(.up)), 1500)
             let suppress = Set(cfg.suppress + [cfg.no_timestamps, cfg.sot, cfg.en, cfg.transcribe])
-            for step in 0..<200 {
+            for step in 0..<C {   // fast rap needs well over 200 tokens for a piece
                 let n = input.count
                 guard offset + n < C else { break }
                 let toks = Buffer(input.map { Int64($0) }, zero: Int64(0))
@@ -244,17 +347,17 @@ enum Whisper {
                 } }
                 offset += n
                 var lg = Array(UnsafeBufferPointer(start: logits.p, count: V))
-                let tok = pick(&lg, step: step, history: out.map(\.0), lastStep: pieceSteps, suppress: suppress)
-                if tok.0 == cfg.eot { break }
+                let tok = pick(&lg, step: step, history: out.map { $0.id }, lastStep: pieceSteps, suppress: suppress)
                 out.append(tok)
-                input = [tok.0]
-                if repeating(out.map(\.0)) { break }
+                if tok.id == cfg.eot { stuck = false; break }
+                input = [tok.id]
+                if Whisper.repeating(out.map { $0.id }.filter { $0 < cfg.eot }) { break }
             }
-            return segments(out, pieceSeconds: Double(audio.count) / 16_000)
+            return (out, stuck)
         }
 
         /// Whisper's rules for picking the next token, with timestamps.
-        private func pick(_ lg: inout [Float], step: Int, history: [Int], lastStep: Int, suppress: Set<Int>) -> (Int, Float) {
+        private func pick(_ lg: inout [Float], step: Int, history: [Int], lastStep: Int, suppress: Set<Int>) -> Token {
             let tb = cfg.timestamp_begin, V = lg.count
             for s in suppress where s < V { lg[s] = -.infinity }
             if step == 0 {
@@ -288,28 +391,16 @@ enum Whisper {
                 if i >= tb { tsSum += exp(Double(lg[i] - lse)); if lg[i] > tsMax { tsMax = lg[i]; tsArg = i } }
                 else if lg[i] > textMax { textMax = lg[i]; textArg = i }
             }
-            if tsSum > 0, Float(log(tsSum)) > textMax - lse { return (tsArg, exp(tsMax - lse)) }
-            return (textArg, exp(textMax - lse))
-        }
-
-        /// The same few tokens over and over: Whisper is stuck in a loop.
-        private func repeating(_ t: [Int]) -> Bool {
-            let text = t.filter { $0 < cfg.eot }
-            guard text.count >= 24 else { return false }
-            for k in 1...6 {
-                let tail = Array(text.suffix(k * 4))
-                let unit = Array(tail.prefix(k))
-                if (0..<4).allSatisfy({ Array(tail[($0 * k)..<($0 * k + k)]) == unit }) { return true }
-            }
-            return false
+            if tsSum > 0, Float(log(tsSum)) > textMax - lse { return (tsArg, tsMax - lse) }
+            return (textArg, textMax - lse)
         }
 
         /// Splits the tokens into timed segments of words.
-        private func segments(_ toks: [(Int, Float)], pieceSeconds: Double) -> [Segment] {
+        func segments(_ toks: [Token], pieceSeconds: Double) -> [Segment] {
             let tb = cfg.timestamp_begin
             var out: [Segment] = []
             var start: Double? = nil
-            var cur: [(Int, Float)] = []
+            var cur: [Token] = []
             func flush(end: Double) {
                 let words = self.words(cur)
                 if !words.isEmpty { out.append(Segment(start: start ?? 0, end: end, words: words)) }
@@ -328,10 +419,20 @@ enum Whisper {
             return out
         }
 
+        /// Text that compresses this well says the same thing over and over (Whisper's own check, zlib ratio).
+        func repetitive(_ toks: [Token]) -> Bool {
+            let bytes = toks.filter { $0.id < cfg.eot && $0.id < vocab.count }.flatMap { vocab[$0.id] }
+            guard bytes.count > 40, let z = try? (Data(bytes) as NSData).compressed(using: .zlib) else { return false }
+            return Double(bytes.count) / Double(z.length + 6) > 2.6
+        }
+
+        func wordCount(_ toks: [Token]) -> Int { words(toks.filter { $0.id < cfg.eot }).count }
+
         /// Joins tokens into words (a token starting with a space starts a word). A word's certainty is its least sure token.
-        private func words(_ toks: [(Int, Float)]) -> [(text: String, prob: Float)] {
+        private func words(_ toks: [Token]) -> [(text: String, prob: Float)] {
             var out: [(bytes: [UInt8], prob: Float)] = []
-            for (t, p) in toks where t < vocab.count {
+            for (t, logp) in toks where t < vocab.count {
+                let p = exp(logp)
                 let b = vocab[t]
                 if b.isEmpty { continue }
                 if b.first == 32 || out.isEmpty { out.append((Array(b.drop { $0 == 32 }), p)) }
