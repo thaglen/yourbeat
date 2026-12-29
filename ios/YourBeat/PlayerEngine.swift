@@ -330,6 +330,7 @@ final class PlayerEngine: ObservableObject {
         guard isPlaying, !offline, let before = tracks.first?.clock(waiting: 0)?.sample else { return }
         let end = PlayerEngine.nowSec + 0.015
         while PlayerEngine.nowSec < end, tracks.first?.clock(waiting: 0)?.sample == before { usleep(200) }
+        usleep(2500)  // the first track is done now; let the others finish the same piece
     }
 
     /// The tracks get a new speed one after another. If audio is rendered in between, one track is a few milliseconds
