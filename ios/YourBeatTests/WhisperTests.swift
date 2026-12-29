@@ -71,6 +71,19 @@ final class WhisperTests: XCTestCase {
         XCTAssertFalse(segs.isEmpty)
     }
 
+    // TEMPORARY: compares the app with tools/lyrics_bench on a real song
+    func testTemporaryRealSong() async throws {
+        try await Whisper.download { _ in }
+        let (mp3, _) = try await URLSession.shared.download(from: URL(string: "https://raw.githubusercontent.com/f90/jamendolyrics/master/mp3/Quentin_Hannappe_-_Keep_On.mp3")!)
+        let src = FileManager.default.temporaryDirectory.appendingPathComponent("real.mp3"), out = FileManager.default.temporaryDirectory.appendingPathComponent("real.caf")
+        try? FileManager.default.removeItem(at: src); try FileManager.default.moveItem(at: mp3, to: src)
+        XCTAssertTrue(try LyricsWriter.prepareVocals(from: src, to: out))
+        let a = Array(try LyricsWriter.readMono16k(out).prefix(70 * 16_000))
+        for s in try Whisper.transcribe(a, listen: Whisper.blend(vocals: a, song: a), progress: { print("whisper piece \($0) of \($1)") }) {
+            print("whisper song \(String(format: "%.2f-%.2f", s.start, s.end)) \(s.words.map(\.text).joined(separator: " "))")
+        }
+    }
+
     private func wer(_ ref: String, _ hyp: String) -> Double {
         func norm(_ s: String) -> [String] { s.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "'" }.split(separator: " ").map(String.init) }
         let r = norm(ref), h = norm(hyp)

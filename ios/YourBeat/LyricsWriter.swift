@@ -37,7 +37,7 @@ enum LyricsWriter {
                     catch { throw Failure(text: "Couldn't download the lyrics model (\(describe(error))). Check your connection and try again.") }
                 }
                 let vocals = try readMono16k(wav)
-                // Whisper hears words better with some of the song left in; without the original it gets the bare vocals
+                // Whisper hears words better with the song around them; without the original it gets the bare vocals
                 let songWav = FileManager.default.temporaryDirectory.appendingPathComponent("song-\(songId).caf")
                 defer { try? FileManager.default.removeItem(at: songWav) }
                 var listen: [Float]? = nil
@@ -149,7 +149,7 @@ enum LyricsWriter {
     }
 
     /// The prepared 16 kHz vocals as samples.
-    private static func readMono16k(_ url: URL) throws -> [Float] {
+    static func readMono16k(_ url: URL) throws -> [Float] {
         let f = try AVAudioFile(forReading: url)
         guard let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)) else { return [] }
         if f.length > 0 { try f.read(into: buf, frameCount: AVAudioFrameCount(f.length)) }

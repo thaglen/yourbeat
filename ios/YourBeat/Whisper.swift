@@ -6,8 +6,8 @@ import SwiftUI
 /// The model (about 800 MB, int8) is downloaded once from the project's "whisper-v1" release (tools/export_whisper.py).
 /// The vocal stem is cut at the quiet gaps between phrases into pieces of up to 28 s (stretches with no singing are
 /// skipped, which stops Whisper inventing words over instrumentals), and each piece is transcribed with timestamps,
-/// so each phrase becomes a lyric line with its own start time. Whisper listens to the vocals with some of the full
-/// song mixed back in, which it understands better than bare vocals. A piece that comes back stuck in a loop, or with
+/// so each phrase becomes a lyric line with its own start time. Whisper listens to the vocals with the full song
+/// mixed back in at the same level, which it understands better than bare vocals. A piece that comes back stuck in a loop, or with
 /// far too few words for the singing in it, is read again in two halves.
 /// tools/lyrics_bench measures all this on 20 songs with known lyrics; keep the two in step.
 enum Whisper {
@@ -86,7 +86,7 @@ enum Whisper {
         return out
     }
 
-    /// The vocals with some of the full song added, kept under full scale. Both are 16 kHz mono with peaks near 0.9.
+    /// The vocals with the full song added, kept under full scale. Both are 16 kHz mono with peaks near 0.9.
     static func blend(vocals: [Float], song: [Float], amount: Float = songInVocals) -> [Float] {
         var y = vocals
         for i in 0..<min(vocals.count, song.count) { y[i] += amount * song[i] }
@@ -95,7 +95,7 @@ enum Whisper {
         if peak > 0.9 { var g = 0.9 / peak; vDSP_vsmul(y, 1, &g, &y, 1, vDSP_Length(y.count)) }
         return y
     }
-    static let songInVocals: Float = 0.3
+    static let songInVocals: Float = 1
 
     // MARK: checking a reading
 
