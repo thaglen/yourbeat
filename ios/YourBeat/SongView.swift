@@ -25,8 +25,9 @@ struct SongView: View {
     @State private var autoLyrics = false
     @State private var findingChords = false
     @State private var stage: StageMode?
+    @State private var saveSoon: Task<Void, Never>?
 
-    enum StageMode: String, Identifiable { case karaoke, beat; var id: String { rawValue } }
+    enum StageMode: String, Identifiable { case karaoke, beat, bass, guitar, drums; var id: String { rawValue } }
 
     var body: some View {
         Group {
@@ -34,6 +35,10 @@ struct SongView: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         transport(song)
+                        if let c = song.credit {
+                            Text(c).font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                        }
                         stageButtons(song)
                         if !song.separated || splitting { splitCard(song) }
                         if song.separated && !splitting { mixer(song) }
@@ -97,6 +102,8 @@ struct SongView: View {
                     KaraokeView(song: song, player: player, onSave: saveLyrics, setVocals: setVocals)
                 case .beat:
                     BeatModeView(song: song, player: player, toggleClick: toggleClick)
+                case .bass, .guitar, .drums:
+                    ScoreSheetView(song: song, part: ScorePart(rawValue: mode.rawValue) ?? .bass, player: player)
                 }
             }
         }
@@ -114,9 +121,9 @@ struct SongView: View {
         song = s
         loadTracks(s, at: 0)
         if s.bpm == nil { detectTempo() }  // songs imported before automatic tempo detection
-        if DemoSeed.enabled && (DemoSeed.karaoke || DemoSeed.beat) {
+        if DemoSeed.enabled && (DemoSeed.karaoke || DemoSeed.beat || DemoSeed.score != nil) {
             player.seek(to: Int64((DemoSeed.karaoke ? 4.4 : 8.3) * kSampleRate))
-            stage = DemoSeed.karaoke ? .karaoke : .beat
+            stage = DemoSeed.karaoke ? .karaoke : DemoSeed.beat ? .beat : StageMode(rawValue: DemoSeed.score?.rawValue ?? "")
         }
     }
 
@@ -215,11 +222,24 @@ struct SongView: View {
         .padding(.top, 6)
     }
 
-    /// Full-screen views: karaoke lyrics and the visual beat.
+    /// Full-screen views: karaoke lyrics, the visual beat, and each written part.
     private func stageButtons(_ s: Song) -> some View {
-        HStack(spacing: 10) {
-            stageButton("Karaoke", icon: "music.mic", color: 0xff6b9a) { stage = .karaoke }
-            stageButton("Beat mode", icon: "metronome.fill", color: 0xfeca57) { stage = .beat }
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                stageButton("Karaoke", icon: "music.mic", color: 0xff6b9a) { stage = .karaoke }
+                stageButton("Beat mode", icon: "metronome.fill", color: 0xfeca57) { stage = .beat }
+            }
+            if s.separated && !splitting {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Tab and sheet music").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        ForEach(ScorePart.allCases) { part in
+                            stageButton(part.name, icon: "music.quarternote.3", color: part.stem.colorHex) { stage = StageMode(rawValue: part.rawValue) }
+                                .accessibilityLabel("\(part.name) tab and sheet music")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -227,7 +247,7 @@ struct SongView: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                Text(title).font(.subheadline.bold())
+                Text(title).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
                 Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2)
             }
             .frame(maxWidth: .infinity).frame(height: 40)
@@ -336,6 +356,7 @@ struct SongView: View {
                     }
                     if let cur = song {
                         try? FileManager.default.removeItem(at: Paths.click(cur.id))
+                        ScoreGrid.clear(cur.id)  // new stems, new written parts
                         loadTracks(cur, at: 0)
                     }
                     alert = "Split into 6 stems in \(Separator.eta(r.seconds))." + ((song?.lyrics ?? "").isEmpty ? " YourBeat is now writing the lyrics from the vocals." : "")
@@ -403,8 +424,15 @@ struct SongView: View {
     }
 
     private func setMix(_ change: (inout MixState) -> Void) {
-        update { change(&$0.state) }
-        if let s = song { player.setGains(s.state.gains) }
+        guard !deleted, var s = song else { return }
+        change(&s.state)
+        player.setGains(s.state.gains)  // the sound first: saving takes long enough to notice
+        song = s
+        saveSoon?.cancel()
+        saveSoon = Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if !Task.isCancelled, !deleted, let s = song { library.save(s) }
+        }
     }
 
     // MARK: - speed & key

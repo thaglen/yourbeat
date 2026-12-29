@@ -12,19 +12,59 @@ final class PlayerEngine: ObservableObject {
     var title = "YourBeat"
     @Published private(set) var inCountIn = false
 
-    private let engine = AVAudioEngine()
-    private let mix = AVAudioMixerNode()
-    private let timePitch = AVAudioUnitTimePitch()
-    private let countInNode = AVAudioPlayerNode()
-    private var players: [AVAudioPlayerNode] = []
+    /// One track: player → its own speed and pitch effect → its own volume.
+    /// The effect holds about a tenth of a second of sound, so the volume has to come after it. With one effect
+    /// for the whole mix, a mute was only heard once the sound already inside the effect had played out.
+    private final class Track {
+        let node = AVAudioPlayerNode()
+        let pitch = AVAudioUnitTimePitch()
+        let fader = AVAudioMixerNode()
+
+        init(in engine: AVAudioEngine, to mix: AVAudioNode, format: AVAudioFormat, rate: Double, semitones: Int) {
+            for n in [node, pitch, fader] as [AVAudioNode] { engine.attach(n) }
+            pitch.overlap = 8
+            pitch.rate = Float(rate)
+            pitch.pitch = Float(semitones * 100)
+            engine.connect(node, to: pitch, format: format)
+            engine.connect(pitch, to: fader, format: format)
+            engine.connect(fader, to: mix, format: floatStereo)
+        }
+        func remove(from engine: AVAudioEngine) {
+            node.stop()
+            for n in [node, pitch, fader] as [AVAudioNode] { engine.detach(n) }
+        }
+        /// Song frames played since the start, or nil if the engine can't say.
+        var position: Int64? {
+            // asking with a time that holds nothing raises an exception, which would close the app
+            guard let nt = node.lastRenderTime, nt.isSampleTimeValid || nt.isHostTimeValid,
+                  let pt = node.playerTime(forNodeTime: nt) else { return nil }
+            return pt.sampleTime
+        }
+    }
+
+    private(set) var engine = AVAudioEngine()
+    private var mix = AVAudioMixerNode()
+    private let offline: Bool
+    /// The next start gets a new engine: after a finished song, an audio change or a failed start, the old one can
+    /// refuse to play, or run without sound. Opening the song again always helped, because that made a new engine.
+    private var wantsNewEngine = false
+    private var engineUsed = false
+    private var tracks: [Track] = []
     private var files: [AVAudioFile] = []
-    private var clickPlayer: AVAudioPlayerNode?
+    private var clickTrack: Track?
     private var clickFile: AVAudioFile?
+    private var countInTrack: Track?
 
     private(set) var length: Int64 = 0
     private var startFrame: Int64 = 0
     private var leadFrames: Int64 = 0
-    private var pausedFrame: Int64 = 0
+    /// Where the song is while paused. Published because screens stop redrawing when nothing plays: without it, going
+    /// back to the start (or anywhere else) while paused left the old place on screen until you pressed play.
+    @Published private var pausedFrame: Int64 = 0
+    /// Last position seen while playing. iOS stops the engine when the audio route or category changes
+    /// (starting the mic for game mode does it), and the nodes can't be asked where they were after that.
+    private var lastFrame: Int64 = 0
+    private var countInUsed: (beats: Int, bpm: Double, beatsPerBar: Int)?
     private var generation = 0
     private var gains: [Float] = []
     private var clickVolume: Float = 0
@@ -45,19 +85,27 @@ final class PlayerEngine: ObservableObject {
         if timeline.count > 400 { timeline.removeFirst(timeline.count - 400) }
     }
     static var nowSec: Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
-    var rate: Double { Double(timePitch.rate) }
-    var semitones: Int { Int((timePitch.pitch / 100).rounded()) }
+    private(set) var rate = 1.0
+    private(set) var semitones = 0
 
-    init() {
-        engine.attach(mix)
-        engine.attach(timePitch)
-        engine.attach(countInNode)
-        engine.connect(mix, to: timePitch, format: floatStereo)
-        engine.connect(timePitch, to: engine.mainMixerNode, format: floatStereo)
-        engine.connect(countInNode, to: mix, format: floatStereo)
-        timePitch.overlap = 8
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleConfigChange() }
+    /// `offline` renders on request instead of to the speaker, so tests can look at the sound itself.
+    init(offline: Bool = false) {
+        self.offline = offline
+        buildEngine()
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] n in
+            let from = (n.object as? AVAudioEngine).map(ObjectIdentifier.init)
+            Task { @MainActor in
+                guard let self, from == ObjectIdentifier(self.engine) else { return }  // game mode's mic has its own engine
+                self.handleConfigChange()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            // iOS restarted its audio system: every engine made before that is dead
+            Task { @MainActor in
+                guard let self else { return }
+                self.pause()
+                self.buildEngine()
+            }
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
@@ -65,6 +113,26 @@ final class PlayerEngine: ObservableObject {
         }
         setUpRemoteCommands()
     }
+
+    /// A new engine with the same tracks, as if the song had been closed and opened again.
+    private func buildEngine() {
+        for t in allTracks { t.node.stop() }
+        engine.stop()
+        engine = AVAudioEngine()
+        wantsNewEngine = false
+        engineUsed = false
+        if offline { try? engine.enableManualRenderingMode(.offline, format: floatStereo, maximumFrameCount: 4096) }
+        mix = AVAudioMixerNode()
+        engine.attach(mix)
+        engine.connect(mix, to: engine.mainMixerNode, format: floatStereo)
+        countInTrack = makeTrack(floatStereo)
+        tracks = files.map { makeTrack($0.processingFormat) }
+        clickTrack = clickFile.map { makeTrack($0.processingFormat) }
+        applyGains()
+    }
+
+    private func makeTrack(_ format: AVAudioFormat) -> Track { Track(in: engine, to: mix, format: format, rate: rate, semitones: semitones) }
+    private var allTracks: [Track] { tracks + [clickTrack, countInTrack].compactMap { $0 } }
 
     // MARK: - Lock Screen, Control Center and screen lock
 
@@ -87,13 +155,13 @@ final class PlayerEngine: ObservableObject {
     }
 
     func updateNowPlaying() {
-        guard !players.isEmpty else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
+        guard !tracks.isEmpty else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: "YourBeat",
             MPMediaItemPropertyPlaybackDuration: Double(length) / kSampleRate,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentFrame) / kSampleRate,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(timePitch.rate) : 0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
         ]
     }
 
@@ -165,24 +233,22 @@ final class PlayerEngine: ObservableObject {
             case .mix: try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             }
         }
+        // short audio buffers, so a mute or a fader move is heard sooner
+        if !record { try? s.setPreferredIOBufferDuration(0.01) }
         try? s.setActive(true)
     }
 
     /// Load audio tracks (the original, or the 6 stems) plus an optional click track.
     func load(trackURLs: [URL], clickURL: URL?, length: Int64, startAt: Int64 = 0) {
         stopNodes()
-        for p in players { engine.detach(p) }
-        if let c = clickPlayer { engine.detach(c) }
-        players = []; files = []; clickPlayer = nil; clickFile = nil
+        for t in tracks { t.remove(from: engine) }
+        tracks = []; files = []
         self.length = length
         for url in trackURLs {
             guard let f = try? AVAudioFile(forReading: url) else { continue }
-            let p = AVAudioPlayerNode()
-            engine.attach(p)
-            engine.connect(p, to: mix, format: f.processingFormat)
-            players.append(p); files.append(f)
+            tracks.append(makeTrack(f.processingFormat)); files.append(f)
         }
-        if gains.count != players.count { gains = Array(repeating: 1, count: players.count) }
+        if gains.count != tracks.count { gains = Array(repeating: 1, count: tracks.count) }
         setClick(url: clickURL)
         pausedFrame = min(max(0, startAt), length)
         applyGains()
@@ -192,34 +258,64 @@ final class PlayerEngine: ObservableObject {
         let wasPlaying = isPlaying
         let pos = currentFrame
         if wasPlaying { stopNodes() }
-        if let c = clickPlayer { engine.detach(c) }
-        clickPlayer = nil; clickFile = nil
+        clickTrack?.remove(from: engine)
+        clickTrack = nil; clickFile = nil
         if let url, let f = try? AVAudioFile(forReading: url) {
-            let p = AVAudioPlayerNode()
-            engine.attach(p)
-            engine.connect(p, to: mix, format: f.processingFormat)
-            clickPlayer = p; clickFile = f
-            p.volume = clickVolume
+            clickTrack = makeTrack(f.processingFormat); clickFile = f
+            clickTrack?.fader.outputVolume = clickVolume
         }
         if wasPlaying { start(from: pos, countIn: nil) }
     }
 
     func setGains(_ g: [Float]) {
-        gains = players.count == 6 ? g : Array(repeating: 1, count: players.count)
+        gains = tracks.count == 6 ? g : Array(repeating: 1, count: tracks.count)
         applyGains()
     }
     private func applyGains() {
-        for (i, p) in players.enumerated() { p.volume = i < gains.count ? gains[i] : 1 }
+        for (i, t) in tracks.enumerated() { t.fader.outputVolume = i < gains.count ? gains[i] : 1 }
+        clickTrack?.fader.outputVolume = clickVolume
     }
 
-    func setClickVolume(_ v: Float) { clickVolume = v; clickPlayer?.volume = v }
+    func setClickVolume(_ v: Float) { clickVolume = v; clickTrack?.fader.outputVolume = v }
     func setTempo(_ t: Double) {
         let pos = currentFrame
-        timePitch.rate = Float(t)
+        rate = t
+        for x in allTracks { x.pitch.rate = Float(t) }
+        lineUpSoon()
         if isPlaying { mark(PlaySegment(hostSec: PlayerEngine.nowSec, startFrame: pos, leadFrames: 0, rate: t, loop: loop, stopped: false)) }
         updateNowPlaying()
     }
-    func setSemitones(_ s: Int) { timePitch.pitch = Float(s * 100) }
+    func setSemitones(_ s: Int) {
+        semitones = s
+        for x in allTracks { x.pitch.pitch = Float(s * 100) }
+        lineUpSoon()
+    }
+
+    /// How far apart the tracks are, in song frames; nil when it can't be measured.
+    var spread: Int64? {
+        var best: Int64?
+        for _ in 0..<8 {
+            // audio can move on while the tracks are asked one by one, so the closest of a few readings counts
+            let p = tracks.compactMap(\.position)
+            if p.count == tracks.count, let lo = p.min(), let hi = p.max() { best = min(best ?? .max, hi - lo) }
+            if let b = best, b <= 8 { break }
+            usleep(500)
+        }
+        return best
+    }
+
+    /// The tracks get a new speed one after another. If audio is rendered in between, one track is a few milliseconds
+    /// ahead from then on. So once the speed has settled, check, and start the tracks together again if needed.
+    private var lineUp: Task<Void, Never>?
+    private func lineUpSoon() {
+        lineUp?.cancel()
+        guard isPlaying, !offline else { return }
+        lineUp = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self, self.isPlaying, !self.countingIn, let s = self.spread, s > 8 else { return }
+            self.start(from: self.currentFrame, countIn: nil)
+        }
+    }
 
     func setLoop(_ l: (Int64, Int64)?) {
         let newLoop = l.flatMap { $0.1 > $0.0 ? (a: $0.0, b: $0.1) : nil }
@@ -235,25 +331,40 @@ final class PlayerEngine: ObservableObject {
     }
 
     var currentFrame: Int64 {
-        guard isPlaying, let p = players.first, let nt = p.lastRenderTime, let pt = p.playerTime(forNodeTime: nt) else { return pausedFrame }
-        let played = pt.sampleTime - leadFrames
+        guard isPlaying else { return pausedFrame }
+        guard let position = tracks.first?.position else { return lastFrame }
+        let played = position - leadFrames
         if played < 0 { return startFrame }
         var f = startFrame + played
         if let lp = loop, startFrame < lp.b {
             let first = lp.b - startFrame
             if played >= first { f = lp.a + (played - first) % (lp.b - lp.a) }
         }
-        return min(f, length)
+        lastFrame = min(f, length)
+        return lastFrame
+    }
+
+    /// Where the sound runs out: a compressed stem can be slightly shorter than the song.
+    private var playableEnd: Int64 { min(length, files.first?.length ?? length) }
+
+    /// A finished song starts again from the top.
+    nonisolated static func startPoint(_ frame: Int64, end: Int64) -> Int64 { frame >= end - 1 ? 0 : max(0, frame) }
+
+    /// Back to the start if the song has all but finished, so the next play begins at the top.
+    func rewindIfNearEnd(seconds: Double = 3) {
+        guard !isPlaying, loop == nil, pausedFrame >= playableEnd - Int64(seconds * kSampleRate) else { return }
+        pausedFrame = 0
+        updateNowPlaying()
     }
 
     var countingIn: Bool {
-        guard isPlaying, leadFrames > 0, let p = players.first, let nt = p.lastRenderTime, let pt = p.playerTime(forNodeTime: nt) else { return false }
-        return pt.sampleTime < leadFrames
+        guard isPlaying, leadFrames > 0, let position = tracks.first?.position else { return false }
+        return position < leadFrames
     }
 
     func play(countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) {
-        guard !players.isEmpty, !isPlaying else { return }
-        var from = pausedFrame >= length - 1 ? 0 : pausedFrame
+        guard !tracks.isEmpty, !isPlaying else { return }
+        var from = PlayerEngine.startPoint(pausedFrame, end: playableEnd)
         if let lp = loop, from < lp.a || from >= lp.b { from = lp.a }
         start(from: from, countIn: countIn)
     }
@@ -266,7 +377,9 @@ final class PlayerEngine: ObservableObject {
 
     func seek(to frame: Int64) {
         let f = min(max(0, frame), length)
-        if isPlaying { start(from: f, countIn: nil) } else { pausedFrame = f }
+        if isPlaying, f >= playableEnd - 1 {
+            finished()  // skipped to the very end
+        } else if isPlaying { start(from: f, countIn: nil) } else { pausedFrame = f }
         updateNowPlaying()
     }
 
@@ -275,32 +388,44 @@ final class PlayerEngine: ObservableObject {
     private func stopNodes() {
         if isPlaying { mark(PlaySegment(hostSec: PlayerEngine.nowSec, startFrame: 0, leadFrames: 0, rate: 0, loop: nil, stopped: true)) }
         generation += 1
-        for p in players { p.stop() }
-        clickPlayer?.stop()
-        countInNode.stop()
+        for t in allTracks { t.node.stop() }
         isPlaying = false
     }
 
-    private func start(from: Int64, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) {
+    /// Called just before the tracks start; tests use it to stop the engine at the worst moment.
+    var beforePlay: ((AVAudioEngine) -> Void)?
+
+    private func start(from requested: Int64, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?, attempt: Int = 1) {
+        // never start at the end: nothing would be scheduled, so it would sit there "playing" silence
+        let from = PlayerEngine.startPoint(requested, end: playableEnd)
         stopNodes()
-        PlayerEngine.activateSession()
+        if !offline { PlayerEngine.activateSession() }
+        if wantsNewEngine || (engineUsed && !engine.isRunning) { buildEngine() }
         if !engine.isRunning {
             engine.prepare()
-            do { try engine.start() } catch { return }
+            engineUsed = true
+            do { try engine.start() } catch {
+                pausedFrame = from
+                // an engine that won't start stays that way, so try once with a new one
+                if attempt < 3 { buildEngine(); start(from: from, countIn: countIn, attempt: 3) }
+                return
+            }
         }
         generation += 1
         let gen = generation
         startFrame = from
+        lastFrame = from
+        countInUsed = countIn
         leadFrames = 0
 
         if let c = countIn, c.beats > 0, c.bpm > 0 {
             let beatLen = Int(60 / c.bpm * kSampleRate)
             leadFrames = Int64(beatLen * c.beats)
-            countInNode.scheduleBuffer(ClickTrack.countIn(beats: c.beats, beatLen: beatLen, beatsPerBar: c.beatsPerBar), completionHandler: nil)
+            countInTrack?.node.scheduleBuffer(ClickTrack.countIn(beats: c.beats, beatLen: beatLen, beatsPerBar: c.beatsPerBar), completionHandler: nil)
         }
 
-        var all: [(AVAudioPlayerNode, AVAudioFile)] = Array(zip(players, files))
-        if let cp = clickPlayer, let cf = clickFile { all.append((cp, cf)) }
+        var all: [(AVAudioPlayerNode, AVAudioFile)] = Array(zip(tracks.map(\.node), files))
+        if let ct = clickTrack, let cf = clickFile { all.append((ct.node, cf)) }
         for (i, (p, f)) in all.enumerated() {
             if leadFrames > 0, let s = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(leadFrames)) {
                 s.frameLength = AVAudioFrameCount(leadFrames)
@@ -324,19 +449,77 @@ final class PlayerEngine: ObservableObject {
                     guard isRef else { return }
                     Task { @MainActor in
                         guard let self, self.generation == gen else { return }
-                        self.pausedFrame = self.length
-                        self.stopNodes()
+                        if self.engine.isRunning { self.finished(); return }
+                        // Not the end: iOS stopped the engine, which also reports every track as done. A phone call or
+                        // an audio change gets its own handling first; if neither came, carry on from here.
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        if self.generation == gen { self.standsStill() }
                     }
                 }
             }
         }
         let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08))
-        for (p, _) in all { p.play(at: when) }
-        if leadFrames > 0 { countInNode.play(at: when) }
+        beforePlay?(engine)
+        var nodes = all.map(\.0)
+        if leadFrames > 0 { nodes += [countInTrack?.node].compactMap { $0 } }
+        guard engine.isRunning, nodes.allSatisfy({ YBPlay($0, offline ? nil : when) }) else {
+            // iOS stopped the engine since the check above: start it again, or stay paused at this spot
+            stopNodes()
+            pausedFrame = from
+            wantsNewEngine = true
+            if attempt < 3 { start(from: from, countIn: countIn, attempt: attempt + 1) }
+            return
+        }
         mark(PlaySegment(hostSec: AVAudioTime.seconds(forHostTime: when.hostTime), startFrame: from, leadFrames: leadFrames,
                          rate: rate, loop: loop.flatMap { from < $0.b ? $0 : nil }, stopped: false))
         isPlaying = true
         updateNowPlaying()
+        watch(gen)
+    }
+
+    /// Finished: ready to play again from the top.
+    private func finished() {
+        pausedFrame = 0
+        stopNodes()
+        wantsNewEngine = true
+    }
+
+    /// Makes sure that "playing" means the song is moving. If it stands still, a new engine takes over from the same
+    /// spot, which is what closing and reopening the song did. If that doesn't help either, the player stops.
+    private var rescues = 0
+    private var watcher: Task<Void, Never>?
+    private func watch(_ gen: Int) {
+        watcher?.cancel()
+        guard !offline else { return }
+        watcher = Task { [weak self] in
+            var last: Int64 = 0
+            while true {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard !Task.isCancelled, let self, self.isPlaying, self.generation == gen else { return }
+                _ = self.currentFrame  // remembers the place, also while the screen is locked
+                let now = self.tracks.first?.position ?? 0
+                if self.loop == nil, now - self.leadFrames > self.playableEnd - self.startFrame + Int64(kSampleRate) {
+                    self.finished()  // past the end, and iOS never said so
+                    return
+                }
+                if now > last { last = now; self.rescues = 0; continue }
+                self.standsStill()
+                return
+            }
+        }
+    }
+
+    func standsStill() {
+        guard isPlaying else { return }
+        let pos = currentFrame
+        if loop == nil, pos >= playableEnd - Int64(kSampleRate / 10) { finished(); return }
+        let countIn = countingIn || (leadFrames > 0 && pos == startFrame) ? countInUsed : nil
+        stopNodes()
+        pausedFrame = pos
+        guard rescues < 2 else { rescues = 0; return }
+        rescues += 1
+        buildEngine()
+        start(from: pos, countIn: countIn)
     }
 
     private func readBuffer(_ f: AVAudioFile, from: Int64, count: Int64) -> AVAudioPCMBuffer? {
@@ -349,12 +532,15 @@ final class PlayerEngine: ObservableObject {
         return buf
     }
 
-    private func handleConfigChange() {
-        // route change (headphones etc.): restart from where we were
+    func handleConfigChange() {
+        // route change (headphones, or the mic opening for game mode): restart from where we were,
+        // with the count-in again if the song itself hadn't started yet
         let wasPlaying = isPlaying
         let pos = currentFrame
+        let countIn = leadFrames > 0 && pos == startFrame ? countInUsed : nil
         stopNodes()
         pausedFrame = pos
-        if wasPlaying { start(from: pos, countIn: nil) }
+        wantsNewEngine = true
+        if wasPlaying { start(from: pos, countIn: countIn) }
     }
 }

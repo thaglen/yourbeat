@@ -24,7 +24,7 @@ struct ScorePrivacySection: View {
             TextField("Player name", text: $name)
             Toggle("Keep my scores private", isOn: $isPrivate)
         } header: { Text("Game mode") } footer: {
-            Text("Your score history and streaks stay on this iPhone. Sharing scores on a public leaderboard needs Apple's Game Center, which arrives with the App Store version. Private scores will never be shared.")
+            Text("Your score history and streaks stay on this iPhone. Private scores will never be shared.")
         }
     }
 }
@@ -95,7 +95,7 @@ struct ScoresView: View {
                     }
                 }
             } header: { Text("Leaderboard: best scores") } footer: {
-                Text("Leaderboards with other players come with Game Center in the App Store version. You can keep your scores private in Settings.")
+                Text("You can keep your scores private in Settings.")
             }
         }
         .scrollContentBackground(.hidden)

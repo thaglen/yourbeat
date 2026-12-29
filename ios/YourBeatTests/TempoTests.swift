@@ -32,6 +32,20 @@ final class TempoTests: XCTestCase {
         return Array(y.prefix(n))
     }
 
+    /// Kick and hi-hats accented every three sixteenths, the way a lot of rock and pop does it, over a backbeat.
+    func testSyncopatedGrooveKeepsItsBeat() {
+        let bpm = 83.0, six = 60 / bpm / 4
+        var env = [Float](repeating: 0, count: 9000)
+        for q in 0..<Int(89 / six) {
+            let i = Int((Double(q) * six * 100).rounded())
+            env[i] += 1
+            if q % 3 == 0 { env[i] += 2 }
+        }
+        let right = BeatTracker.alignment(env, lag: 6000 / bpm), wrong = BeatTracker.alignment(env, lag: 6000 / bpm * 0.75)
+        print("tempo test: sixteenths line up \(right) at the beat, \(wrong) at three quarters of it")
+        XCTAssertGreaterThan(right, wrong * 2)
+    }
+
     func testTempoIsPreciseAndNotDoubled() {
         var worst = 0.0
         for (bpm, six) in [(84.5, true), (97.3, false), (108.3, true), (120.0, false), (133.3, true)] {

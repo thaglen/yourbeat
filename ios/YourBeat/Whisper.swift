@@ -361,7 +361,7 @@ enum Whisper {
         var err = [CChar](repeating: 0, count: 1024)
         let rc = yb_run(s, Int32(ins.count), inN, inData, inShapes, inRanks, inTypes,
                         Int32(outs.count), outN, outData, outShapes, outRanks, &err, 1024)
-        if rc != 0 { throw LyricsWriter.Failure(text: "The lyrics model stopped: \(String(cString: err))") }
+        if rc != 0 { throw LyricsWriter.Failure(text: "The model stopped: \(String(cString: err))") }
     }
 }
 

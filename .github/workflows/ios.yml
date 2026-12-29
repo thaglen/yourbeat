@@ -1,6 +1,7 @@
 name: iOS build
 on:
   push:
+    branches: ['**']   # not tags: the release workflow builds those
     paths: ['ios/**', '.github/workflows/ios.yml']
   workflow_dispatch:
     inputs:
@@ -19,7 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # the release download takes seconds; Homebrew takes minutes
+          (curl -sSL --retry 5 -o "$RUNNER_TEMP/xg.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q "$RUNNER_TEMP/xg.zip" -d "$RUNNER_TEMP/xg" && "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen" --version && echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH") || brew install xcodegen
       - name: Use the newest Xcode on the runner
         run: |
           ls -d /Applications/Xcode*.app || true
@@ -35,6 +38,10 @@ jobs:
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
           ls Frameworks
+      - name: Fetch the demo songs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ios/fetch-demos.sh
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
@@ -51,8 +58,18 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/YourBeat.app Payload/
+          rm -rf Payload/YourBeat.app/Demos   # anyone can download this file, and the demo songs are not public
           zip -qry YourBeat.ipa Payload
           ls -la YourBeat.ipa
+      - name: Check App Store requirements in the built app
+        working-directory: ios
+        run: |
+          APP=Payload/YourBeat.app
+          test -f "$APP/PrivacyInfo.xcprivacy" || { echo "PrivacyInfo.xcprivacy is missing from the app"; exit 1; }
+          plutil -lint "$APP/PrivacyInfo.xcprivacy"
+          [ "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$APP/Info.plist")" = "false" ] \
+            || { echo "ITSAppUsesNonExemptEncryption is not set to NO"; exit 1; }
+          echo "Privacy manifest and encryption setting present."
       - uses: actions/upload-artifact@v4
         with:
           name: YourBeat-ipa
@@ -67,12 +84,24 @@ jobs:
           gh release create latest-ios ios/YourBeat.ipa --title "YourBeat iOS (latest build)" \
             --notes "Unsigned build for sideloading with Sideloadly. Commit ${GITHUB_SHA::7}." --prerelease
   test:
+    name: test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the real stem split and the lyrics model take most of the time, so they run beside the rest
+          - part: models
+            only: -only-testing:YourBeatTests/SeparatorTests -only-testing:YourBeatTests/WhisperTests
+          - part: everything else
+            only: -skip-testing:YourBeatTests/SeparatorTests -skip-testing:YourBeatTests/WhisperTests
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # the release download takes seconds; Homebrew takes minutes
+          (curl -sSL --retry 5 -o "$RUNNER_TEMP/xg.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q "$RUNNER_TEMP/xg.zip" -d "$RUNNER_TEMP/xg" && "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen" --version && echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH") || brew install xcodegen
       - name: Use the newest Xcode on the runner
         run: |
           ls -d /Applications/Xcode*.app || true
@@ -87,24 +116,79 @@ jobs:
           unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: Fetch the demo songs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ios/fetch-demos.sh
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
-      - name: Run tests in the iPhone simulator (real 6-stem split)
+      - name: Run tests in the iPhone simulator
         working-directory: ios
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
           echo "Simulator $UDID"
-          xcodebuild test -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
-            CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|Test Case|crash|Fatal" test.log | head -80; tail -60 test.log; exit 1)
-          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+          xcodebuild build-for-testing -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || (grep -E "error:" build.log | sort -u | head -40; tail -40 build.log; exit 1)
+          # A freshly started simulator's audio service can take too long to answer the first app that uses sound,
+          # and Apple's code then aborts the app (_ReportRPCTimeout in AURemoteIO::Initialize). So start the simulator
+          # after the build and use sound once first. This run's result is ignored; every test still has to pass below.
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b > /dev/null
+          xcodebuild test-without-building -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+            -only-testing:YourBeatTests/PlayerEngineTests/testStoppingJustBeforeTheEndRewinds > warmup.log 2>&1 && echo "Sound is ready" || echo "The sound warm-up failed"
+          rm -f ~/Library/Logs/DiagnosticReports/YourBeat*.ips
+          xcodebuild test-without-building -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" \
+            ${{ matrix.only }} CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert|crash|Fatal|Restarting" test.log | head -80; tail -60 test.log; exit 1)
+      - name: Results
+        if: always()
+        working-directory: ios
+        run: |
+          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|demo song|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+      - name: Why it crashed
+        if: failure()
+        run: |
+          sleep 15
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/YourBeat*.ips 2>/dev/null | head -3); do echo "== $f"; python3 - "$f" <<'PY'
+          import json, sys
+          d = json.loads(open(sys.argv[1]).read().split('\n', 1)[1])
+          im = d.get('usedImages', [])
+          print(d.get('exception'), d.get('termination'), json.dumps(d.get('asi')), json.dumps(d.get('exceptionReason')))
+          def show(frames):
+              for x in frames[:40]: print('  ', im[x['imageIndex']].get('name'), x.get('symbol'), x.get('sourceFile', ''), x.get('sourceLine', ''))
+          show(d.get('lastExceptionBacktrace', []))
+          for th in d.get('threads', []):
+              if th.get('triggered'): show(th['frames'])
+          PY
+          done
+  publish-test:
+    # branch builds go to their own page once every test has passed; "latest-ios" stays the build from main
+    if: startsWith(github.ref, 'refs/heads/claude/')
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: YourBeat-ipa
+          path: ios
+      - name: Publish a test build to the "ios-test" release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(sed -nE 's/.*MARKETING_VERSION: "(.*)".*/\1/p' ios/project.yml); B=$(sed -nE 's/.*CURRENT_PROJECT_VERSION: "(.*)".*/\1/p' ios/project.yml)
+          gh release delete ios-test --yes --cleanup-tag || true
+          gh release create ios-test ios/YourBeat.ipa --target "$GITHUB_SHA" --title "YourBeat iOS test build ($V, build $B)" \
+            --notes "Unsigned test build for Sideloadly. INSTALL-iOS.md in this repository has the steps. Commit ${GITHUB_SHA::7}." --prerelease
   screenshots:
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # the release download takes seconds; Homebrew takes minutes
+          (curl -sSL --retry 5 -o "$RUNNER_TEMP/xg.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q "$RUNNER_TEMP/xg.zip" -d "$RUNNER_TEMP/xg" && "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen" --version && echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH") || brew install xcodegen
       - name: Fetch ONNX Runtime (official Microsoft NuGet package)
         working-directory: ios
         run: |
@@ -113,34 +197,46 @@ jobs:
           unzip -q -o ort.nupkg runtimes/ios/native/onnxruntime.xcframework.zip -d ort
           mkdir -p Frameworks
           unzip -q -o ort/runtimes/ios/native/onnxruntime.xcframework.zip -d Frameworks
+      - name: No demo songs in the screenshots build (it draws its own sample songs)
+        run: mkdir -p ios/Demos
       - name: Generate project
         working-directory: ios
         run: xcodegen generate
-      - name: Screenshots in the iPhone simulator
+      - name: Screenshots in the iPhone and iPad simulators
         working-directory: ios
+        # App Store sizes: the largest iPhone, and the 13-inch iPad (required because the app runs on iPad).
         run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if 'Pro Max' in x['name']))")
-          xcodebuild build -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$UDID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > shots.log 2>&1 || (tail -40 shots.log; exit 1)
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl ui "$UDID" appearance dark
-          APP=$(find build/Build/Products -name "YourBeat.app" -maxdepth 3 | head -1)
-          xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 45
-          xcrun simctl io "$UDID" screenshot shots/1-library.png
-          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst; sleep 45
-          xcrun simctl io "$UDID" screenshot shots/2-song.png
-          xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
-          for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result; do
-            xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo -YBOpenFirst -YB${v%%:*}; sleep 30
-            xcrun simctl io "$UDID" screenshot "shots/${v##*:}.png"
-            xcrun simctl terminate "$UDID" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
-          done
-          xcrun simctl ui "$UDID" appearance light
-          xcrun simctl launch "$UDID" app.yourbeat.YourBeat -YBDemo; sleep 20
-          xcrun simctl io "$UDID" screenshot shots/3-library-light.png
+          pick() { xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if '$1' in x['name']))"; }
+          shoot() {  # simulator id, file name prefix
+            xcrun simctl boot "$1" || true
+            xcrun simctl bootstatus "$1" -b
+            xcrun simctl ui "$1" appearance dark
+            xcrun simctl status_bar "$1" override --time 9:41 --batteryState charged --batteryLevel 100 || true
+            xcrun simctl install "$1" "$APP"
+            snap() {  # simulator id, file, seconds to wait, launch arguments
+              local id="$1" file="$2" wait="$3"; shift 3
+              xcrun simctl launch "$id" app.yourbeat.YourBeat "$@"; sleep "$wait"
+              xcrun simctl io "$id" screenshot "shots/$file"
+              xcrun simctl terminate "$id" app.yourbeat.YourBeat || echo "APP WAS NOT RUNNING (crashed?)"
+            }
+            snap "$1" "$2"1-library.png 45 -YBDemo
+            # The first song opened on a fresh simulator can stay black for 25 s or more, so open it once before the real shot.
+            snap "$1" warmup.png 60 -YBDemo -YBOpenFirst; rm -f shots/warmup.png
+            snap "$1" "$2"2-song.png 45 -YBDemo -YBOpenFirst
+            for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result Bass:7-bass Guitar:8-guitar Drums:9-drums; do
+              snap "$1" "$2${v##*:}.png" 30 -YBDemo -YBOpenFirst "-YB${v%%:*}"
+            done
+            xcrun simctl ui "$1" appearance light
+            snap "$1" "$2"3-library-light.png 20 -YBDemo
+            xcrun simctl shutdown "$1" || true
+          }
+          PHONE=$(pick "Pro Max"); PAD=$(pick "iPad Pro 13")
+          xcodebuild build -project YourBeat.xcodeproj -scheme YourBeat -destination "id=$PHONE" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > shots.log 2>&1 || (tail -40 shots.log; exit 1)
+          APP=$(find build/Build/Products -name "YourBeat.app" -maxdepth 3 | head -1)
+          shoot "$PHONE" ""
+          shoot "$PAD" "ipad-"
+          sips -g pixelWidth -g pixelHeight shots/*.png
       - name: Collect crash reports
         if: always()
         run: |

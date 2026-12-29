@@ -45,6 +45,8 @@ extension UTType {
 
 struct Card<Content: View>: View {
     var title: String
+    /// Give this to make the card fold away: tapping its title shows or hides the content.
+    var open: Binding<Bool>? = nil
     @ViewBuilder var content: Content
 
     /// Each card gets an icon and one of the logo's stem colours.
@@ -59,18 +61,36 @@ struct Card<Content: View>: View {
     var body: some View {
         let st = Card.style[title] ?? ("circle.fill", 0x7d8896)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: st.0).font(.caption.weight(.bold)).foregroundStyle(Color(hex: st.1))
-                    .frame(width: 24, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: st.1).opacity(0.16)))
-                Text(title).font(.subheadline.weight(.bold))
+            if let open {
+                Button { withAnimation(.easeInOut(duration: 0.2)) { open.wrappedValue.toggle() } } label: {
+                    HStack {
+                        header(st)
+                        Spacer()
+                        Image(systemName: "chevron.down").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(open.wrappedValue ? 180 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(open.wrappedValue ? "Expanded" : "Collapsed")
+            } else {
+                header(st)
             }
-            content
+            if open?.wrappedValue ?? true { content }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 18).fill(Color.panel))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.panelEdge, lineWidth: 1))
+    }
+
+    private func header(_ st: (String, UInt32)) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: st.0).font(.caption.weight(.bold)).foregroundStyle(Color(hex: st.1))
+                .frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: st.1).opacity(0.16)))
+            Text(title).font(.subheadline.weight(.bold))
+        }
     }
 }
 
@@ -318,6 +338,7 @@ struct LibraryView: View {
             .onAppear {
                 checkInterruptedSplit()
                 DemoSeed.seed(library)
+                BundledDemos.seed(library)
                 if DemoSeed.openFirst, path.isEmpty, let first = library.songs.first(where: { $0.separated }) { path.append(first.id) }
             }
             .navigationDestination(for: String.self) { id in SongView(songId: id) }
@@ -681,13 +702,23 @@ struct SettingsView: View {
                 SplitModePicker()
                 NavigationLink { SplitLogView() } label: { Label("Last split log", systemImage: "doc.text.magnifyingglass") }
             } header: { Text("Splitting") } footer: {
-                Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and more memory, and iOS may stop it.")
+                Text("Low memory splits in shorter pieces and works on current iPhones. Best quality uses longer pieces and takes longer. If iOS stops it for using too much memory, YourBeat goes back to Low memory.")
             }
             LyricsEngineSection()
             Section {
                 NavigationLink { StorageView() } label: { Label("Storage", systemImage: "internaldrive") }
             }
             ScorePrivacySection()
+            if !BundledDemos.credits.isEmpty {
+                Section {
+                    ForEach(BundledDemos.credits, id: \.self) { Text($0).font(.footnote) }
+                } header: { Text("Demo song credits") } footer: {
+                    Text("The demo songs are used under Creative Commons licenses. Thank you to the artists.")
+                }
+            }
+            Section("Open source") {
+                NavigationLink("Guitar notes: Basic Pitch by Spotify") { LicenseView(file: "BasicPitch-LICENSE", title: "Basic Pitch") }
+            }
             Section { } footer: {
                 Text(AppVersion.text).font(.footnote.monospacedDigit()).frame(maxWidth: .infinity)
             }
@@ -695,6 +726,20 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(StageBackground())
         .navigationTitle("Settings")
+    }
+}
+
+/// The licence text of something YourBeat is built with.
+struct LicenseView: View {
+    let file: String
+    let title: String
+    var body: some View {
+        ScrollView {
+            Text(Bundle.main.url(forResource: file, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "")
+                .font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
