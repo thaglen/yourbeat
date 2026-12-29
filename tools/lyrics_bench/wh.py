@@ -115,7 +115,7 @@ def words(tk):
         else: o[-1][0]+=b; o[-1][1]=min(o[-1][1],p)
     return [(w.decode('utf8','replace').strip(),float(np.exp(p))) for w,p in o if w.strip()]
 # ---- scoring
-FIX={"cause":"because","'cause":"because","cuz":"because","til":"till","'til":"till","em":"them","gonna":"going to","wanna":"want to","gotta":"got to","ok":"okay","yeah":"yeah","ya":"you","ooh":"oh","oo":"oh","ohh":"oh"}
+FIX={"cause":"because","'cause":"because","cuz":"because","til":"till","'til":"till","em":"them","gonna":"going to","gon":"going to","wanna":"want to","gotta":"got to","ok":"okay","yeah":"yeah","ya":"you","ooh":"oh","oo":"oh","ohh":"oh"}
 def norm(s):
     s=s.lower().replace('’',"'").replace('-',' '); s=re.sub(r"\(\?\)|\[\?\]",' ',s); out=[]
     for w in re.sub(r"[^a-z0-9' ]",' ',s.replace('\n',' ')).split():

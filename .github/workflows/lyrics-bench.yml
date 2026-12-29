@@ -14,17 +14,19 @@ env:
   REL: https://github.com/thaglen/yourbeat/releases/download
 jobs:
   split:
-    strategy: { matrix: { group: [0, 1, 2, 3, 4] } }
+    strategy: { fail-fast: false, matrix: { group: [0, 1, 2, 3, 4] } }
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - uses: actions/cache@v4
         id: c
         with: { path: work, key: "stems-lite-v1-${{ matrix.group }}" }
       - if: steps.c.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get install -y -q ffmpeg >/dev/null; pip install -q numpy onnxruntime==1.20.1 soundfile soxr
+          sudo apt-get install -y -q ffmpeg >/dev/null; pip install -q numpy onnxruntime==1.24.4 soundfile soxr
           mkdir -p work && cd work && git clone -q --depth 1 https://github.com/f90/jamendolyrics songs && rm -rf songs/.git
           python ../tools/lyrics_bench/prep.py ${{ matrix.group }} 5
           curl -sSLO $REL/models-v1/htdemucs_6s_seg3p9.onnx
@@ -41,10 +43,12 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - uses: actions/cache/restore@v4
         with: { path: work, key: "stems-lite-v1-${{ matrix.group }}", fail-on-cache-miss: true }
       - run: |
-          pip install -q numpy onnxruntime==1.20.1 soundfile soxr
+          pip install -q numpy onnxruntime==1.24.4 soundfile soxr
           cd work; mkdir -p models res cache; ls stem
           for f in encoder.onnx decoder.onnx mel.bin vocab.bin config.json; do curl -sSL -o models/whisper_$f $REL/whisper-v1/whisper_$f; done
           export PYTHONPATH=$PWD/../tools/lyrics_bench
