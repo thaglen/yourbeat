@@ -5,7 +5,8 @@ import Speech
 /// Nothing leaves the iPhone: the song, the vocals and the words all stay on the device.
 /// Sung words are harder to recognise than speech, so the result is a draft to fix up.
 enum LyricsWriter {
-    struct Line { var text: String; var start: Double }
+    /// `words` has the start of every word (as split at spaces), in seconds.
+    struct Line { var text: String; var start: Double; var words: [Double] = [] }
 
     struct Failure: LocalizedError {
         let text: String
@@ -23,36 +24,22 @@ enum LyricsWriter {
 
     /// Turns the vocal stem into lyric lines with start times (seconds).
     static func write(songId: String, progress: @escaping @Sendable (Stage) -> Void = { _ in }) async throws -> [Line] {
-        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("vocals-\(songId).caf")
+        let wav = try vocalsFile(songId)
         defer { try? FileManager.default.removeItem(at: wav) }
-        let ready: Bool
-        do { ready = try prepareVocals(from: Paths.stem(songId, Stem.vocals.rawValue), to: wav) }
-        catch { throw Failure(text: "Couldn't prepare the vocals (\(describe(error))).") }
-        guard ready else { throw Failure(text: "This song has almost no vocals, so there are no lyrics to write.") }
         var words: [Word] = []
         do {
             if Whisper.enabled {
-                if !Whisper.ready {
-                    do { try await Whisper.download { progress(.downloading($0)) } }
-                    catch { throw Failure(text: "Couldn't download the lyrics model (\(describe(error))). Check your connection and try again.") }
-                }
+                try await getModel(progress)
                 let vocals = try readMono16k(wav)
-                // Whisper hears words better with the song around them; without the original it gets the bare vocals
-                let songWav = FileManager.default.temporaryDirectory.appendingPathComponent("song-\(songId).caf")
-                defer { try? FileManager.default.removeItem(at: songWav) }
-                var listen: [Float]? = nil
-                if (try? prepareVocals(from: Paths.original(songId), to: songWav)) == true, let song = try? readMono16k(songWav) {
-                    listen = Whisper.blend(vocals: vocals, song: song)
-                }
-                let heard = listen
+                let heard = withSong(vocals, songId)
                 let segs = try await Task.detached(priority: .userInitiated) {
                     try Whisper.transcribe(vocals, listen: heard) { k, n in progress(.listening(k, n)) }
                 }.value
                 for s in segs {
-                    let n = s.words.count
-                    let dur = max(0.2, s.end - s.start)
                     for (i, w) in s.words.enumerated() {
-                        let a = s.start + dur * Double(i) / Double(n), b = s.start + dur * Double(i + 1) / Double(n)
+                        // never before the word in front, so the order stays right
+                        let a = max(s.starts[i], (words.last?.start ?? -1) + 0.001)
+                        let b = i + 1 < s.starts.count ? max(a, s.starts[i + 1]) : max(a + 0.2, s.end)
                         words.append(Word(text: w.text, start: a, end: b, confidence: w.prob, newLine: i == 0))
                     }
                 }
@@ -77,6 +64,49 @@ enum LyricsWriter {
         for i in lines.indices { lines[i].text = fixed[i] }
         if lines.isEmpty { throw Failure(text: "No words could be made out in the vocals. You can paste the lyrics instead.") }
         return lines
+    }
+
+    /// Times lyrics the song already has, or that you pasted in, to the vocals. Needs the Whisper model.
+    static func sync(songId: String, lines: [String], progress: @escaping @Sendable (Stage) -> Void = { _ in }) async throws -> [Line] {
+        let wav = try vocalsFile(songId)
+        defer { try? FileManager.default.removeItem(at: wav) }
+        do {
+            try await getModel(progress)
+            let vocals = try readMono16k(wav)
+            let heard = withSong(vocals, songId)
+            let timed = try await Task.detached(priority: .userInitiated) {
+                try LyricsSync.time(lines, vocals: vocals, listen: heard) { k, n in progress(.listening(k, n)) }
+            }.value
+            return timed.map { Line(text: $0.text, start: $0.words.first ?? 0, words: $0.words) }
+        } catch let f as Failure {
+            throw f
+        } catch {
+            throw Failure(text: "Timing the lyrics stopped (\(describe(error))).")
+        }
+    }
+
+    /// The vocal stem as a 16 kHz mono file in the temporary folder.
+    private static func vocalsFile(_ songId: String) throws -> URL {
+        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("vocals-\(songId).caf")
+        let ready: Bool
+        do { ready = try prepareVocals(from: Paths.stem(songId, Stem.vocals.rawValue), to: wav) }
+        catch { throw Failure(text: "Couldn't prepare the vocals (\(describe(error))).") }
+        guard ready else { throw Failure(text: "This song has almost no vocals, so there are no lyrics to write.") }
+        return wav
+    }
+
+    private static func getModel(_ progress: @escaping @Sendable (Stage) -> Void) async throws {
+        if Whisper.ready { return }
+        do { try await Whisper.download { progress(.downloading($0)) } }
+        catch { throw Failure(text: "Couldn't download the lyrics model (\(describe(error))). Check your connection and try again.") }
+    }
+
+    /// Whisper hears words better with the song around them; without the original it gets the bare vocals (nil).
+    private static func withSong(_ vocals: [Float], _ songId: String) -> [Float]? {
+        let songWav = FileManager.default.temporaryDirectory.appendingPathComponent("song-\(songId).caf")
+        defer { try? FileManager.default.removeItem(at: songWav) }
+        guard (try? prepareVocals(from: Paths.original(songId), to: songWav)) == true, let song = try? readMono16k(songWav) else { return nil }
+        return Whisper.blend(vocals: vocals, song: song)
     }
 
     private static func describe(_ e: Error) -> String {
@@ -345,7 +375,7 @@ enum LyricsWriter {
             guard let first = cur.first else { return }
             var t = cur.map(\.text).joined(separator: " ")
             t = t.prefix(1).uppercased() + t.dropFirst()
-            lines.append(Line(text: t, start: first.start))
+            lines.append(Line(text: t, start: first.start, words: cur.map(\.start)))
             cur = []
         }
         for w in words.sorted(by: { $0.start < $1.start }) {
