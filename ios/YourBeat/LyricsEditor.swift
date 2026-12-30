@@ -9,6 +9,8 @@ struct LyricsLineEditor: View {
     @ObservedObject var player: PlayerEngine
     var focusLine: Int? = nil
     var startInText = false
+    /// Start with an empty page for the real lyrics, which replace what's there and are timed to the vocals.
+    var pasteNew = false
     var onSave: (LyricsSave) -> Void
 
     struct Row: Identifiable, Equatable {
@@ -50,7 +52,7 @@ struct LyricsLineEditor: View {
                 miniTransport
             }
             .background(StageBackground())
-            .navigationTitle("Edit lyrics")
+            .navigationTitle(pasteNew ? "Paste lyrics" : "Edit lyrics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -112,7 +114,7 @@ struct LyricsLineEditor: View {
         let marked = r.text.contains(LyricsWriter.unsureMark) || r.text.contains(LyricsWriter.unclearGap)
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Menu {
-                Button { row.wrappedValue.time = player.currentFrame } label: {
+                Button { row.wrappedValue.time = player.audibleFrame } label: {
                     Label("Starts now (\(formatTime(Double(player.currentFrame) / kSampleRate, tenths: true)))", systemImage: "scope")
                 }
                 if let t = r.time {
@@ -152,7 +154,9 @@ struct LyricsLineEditor: View {
 
     private var textEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("One line per sung line. Blank lines are ignored. Lines you leave unchanged keep their timing.")
+            Text(pasteNew || song.lyricLines.isEmpty
+                 ? "Paste the lyrics, one line per sung line.\(song.separated ? " When you save, YourBeat listens to the vocals and times every word by itself. Headings like [Chorus] are left out." : "")"
+                 : "One line per sung line. Blank lines are ignored. Lines you leave unchanged keep their timing.")
                 .font(.footnote).foregroundStyle(.secondary)
             TextEditor(text: $bulk)
                 .font(.body)
@@ -230,12 +234,22 @@ struct LyricsLineEditor: View {
         let t = song.lyricTimes ?? []
         rows = song.lyricLines.enumerated().map { Row(text: $1, time: $0 < t.count ? t[$0] : nil) }
         bulk = rows.map(\.text).joined(separator: "\n")
-        if startInText || rows.isEmpty {
+        if pasteNew { bulk = "" }
+        if startInText || pasteNew || rows.isEmpty {
             textMode = true
         }
     }
 
     private func save() {
+        if pasteNew && (textMode ? Self.split(bulk).isEmpty : rows.isEmpty) { dismiss(); return }   // nothing pasted: keep what's there
+        if pasteNew || (textMode && Self.mostlyNew(Self.split(bulk), old: song.lyricLines)) {
+            // new lyrics: the old times say nothing about them. For a split song, the vocals give the new ones.
+            let lines = LyricsSync.tidy(textMode ? bulk : rows.map(\.text).joined(separator: "\n"))
+            onSave(LyricsSave(text: lines.isEmpty ? nil : lines.joined(separator: "\n"), times: nil, ai: false,
+                              source: pasteNew || song.lyricLines.isEmpty ? .pasted : .edited, retime: song.separated && !lines.isEmpty))
+            dismiss()
+            return
+        }
         if textMode { rows = Self.rows(from: Self.split(bulk), old: rows) }
         let kept = rows.map { Row(text: $0.text.trimmingCharacters(in: .whitespaces), time: $0.time) }.filter { !$0.text.isEmpty }
         let text = kept.map(\.text).joined(separator: "\n")
@@ -250,6 +264,12 @@ struct LyricsLineEditor: View {
 
     static func split(_ s: String) -> [String] {
         s.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// True when fewer than half of the lines were there before.
+    static func mostlyNew(_ lines: [String], old: [String]) -> Bool {
+        let had = Set(old)
+        return !lines.isEmpty && lines.filter { had.contains($0) }.count * 2 < lines.count
     }
 
     /// Takes the words as they are: drops the unsure marks, and the [?] stand-ins for words nobody could hear.

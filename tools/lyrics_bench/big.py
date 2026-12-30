@@ -1,20 +1,53 @@
-"""Other speech models on the same pieces the app would use. big.py MODEL (large-v3-turbo, large-v3, large-v2, Qwen/...)"""
-import sys,json,time; from exp import *
-model=sys.argv[1]; names=[l.strip() for l in open('names.txt') if l.strip()]; tag='lite'
+"""Other models on the same pieces the app uses. big.py MODEL SOURCES...   sources: stem mix b30 b100 vox"""
+import os,sys,json,time,soundfile as sf; from exp import *
+model=sys.argv[1]; names=[l.strip() for l in open('names.txt') if l.strip()]; short=model.split('/')[-1]
+def source(n,k):
+    a=np.load(f'stem/{n}.lite.npy')
+    if k=='vox':
+        if not os.path.exists(f'vox/{n}.wav'): return a,None
+        x,_=sf.read(f'vox/{n}.wav',dtype='float32'); x=x*min(8,.9/max(1e-4,abs(x).max()))
+    elif k=='stem': x=a
+    else:
+        x=mix16(n)
+        if k!='mix': x=blend(a,x,int(k[1:])/100)
+    return a,np.pad(x,(0,max(0,len(a)-len(x)))).astype(np.float32)
+def report(n,k,h,t0): r=ref(n); S,D_,I,_=align(r,norm(h)); print(f"WER {short}-{k}|{n}|{S}|{D_}|{I}|{len(r)}|{time.time()-t0:.0f}s",flush=True)
+if model=='ctc':
+    import ctc
+    for n in names:
+        for k in sys.argv[2:]:
+            a,x=source(n,k)
+            if x is None: continue
+            t0=time.time(); lp=ctc.logp(x); report(n,k,ctc.greedy(lp),t0)
+            L=[l for l in SONGS[n]['lines'] if [w for w in l['text'].split() if ctc.cw(w)]]; W=[];first=[]
+            for l in L: first.append(len(W)); W+=[w for w in l['text'].split() if ctc.cw(w)]
+            R=ctc.align(lp,W); e=[R[f][0]-l['start'] if R[f] else 99 for f,l in zip(first,L)]
+            print(f"ALIGN ctc-{k}|{n}|"+' '.join(f'{v:.2f}' for v in e)+'|'+' '.join(f'{R[f][2]:.2f}' if R[f] else '-99' for f in first),flush=True)
+    sys.exit()
+if model=='app':
+    c0=CFG['r100']
+    for n in names:
+        a,x=source(n,'vox')
+        if x is None: continue
+        t0=time.time(); np.save(f'stem/{n}.vox.npy',x); CFG['voxonly']=dict(c0,src=None); report(n,'vox',text(run('voxonly',n,'vox',save=False)),t0)
+    sys.exit()
+import torch; torch.set_num_threads(4)
 if model.startswith('Qwen'):
-    import torch; from qwen_asr import Qwen3ASRModel; torch.set_num_threads(4)
+    from qwen_asr import Qwen3ASRModel
     m=Qwen3ASRModel.from_pretrained(model,dtype=torch.float32,device_map='cpu',max_inference_batch_size=1,max_new_tokens=400)
-    cfgs=[('b30',0),('b30v',0),('b100',0)]
-    def tr(x,beam): return m.transcribe(audio=(x,16000),language='English')[0].text
+    tr=lambda x: m.transcribe(audio=(x,16000),language='English')[0].text
+elif 'cohere' in model:
+    from transformers import AutoModelForSpeechSeq2Seq,AutoProcessor
+    pr=AutoProcessor.from_pretrained(model); m=AutoModelForSpeechSeq2Seq.from_pretrained(model,dtype=torch.float32)
+    def tr(x):
+        i=pr.apply_transcription_request(x,language='en').to('cpu',dtype=torch.float32); o=m.generate(**i,max_new_tokens=400)
+        return pr.decode(o,skip_special_tokens=True,audio_chunk_index=i['audio_chunk_index'])[0]
 else:
     from faster_whisper import WhisperModel
-    m=WhisperModel(model,device='cpu',compute_type=os.environ.get('CT','int8'),cpu_threads=4)
-    cfgs=[('stem',1),('stem',5),('mix',5),('b30',5)]
-    def tr(x,beam): return ' '.join(s.text for s in m.transcribe(x,language='en',beam_size=beam,condition_on_previous_text=False)[0])
-for src,beam in cfgs:
+    m=WhisperModel(model,device='cpu',compute_type='int8',cpu_threads=4)
+    tr=lambda x:' '.join(s.text for s in m.transcribe(x,language='en',beam_size=5,condition_on_previous_text=False)[0])
+for k in sys.argv[2:]:
     for n in names:
-        a=np.load(f'stem/{n}.{tag}.npy'); P=chunks(a,**(dict(thr_abs=.005,rel=.05,bridge=10) if src.endswith('v') else {})); t0=time.time(); mx=mix16(n); mx=np.pad(mx,(0,max(0,len(a)-len(mx))))
-        y=a if src=='stem' else mx if src=='mix' else blend(a,mx,int(src.strip('bv'))/100)
-        h=[tr(y[s:e],beam) for s,e in P]; r=ref(n); S,D_,I,_=align(r,norm(' '.join(h)))
-        print(f"WER {model.split('/')[-1]}|{src}|b{beam}|{n}|{S}|{D_}|{I}|{len(r)}|{time.time()-t0:.0f}s",flush=True)
-        print('HYP '+json.dumps(dict(m=model,src=src,beam=beam,n=n,h=h)),flush=True)
+        a,x=source(n,k)
+        if x is None: continue
+        t0=time.time(); report(n,k,' '.join(tr(x[s:e]) for s,e in chunks(a)),t0)

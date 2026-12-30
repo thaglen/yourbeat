@@ -1,56 +1,62 @@
 name: Lyrics accuracy test
-# Splits 20 Creative Commons songs like the app does, writes their lyrics in several ways, and counts the wrong words.
+# Splits songs with known lyrics like the app does, writes their lyrics in several ways, and counts the wrong words.
+# Only counts and timings are printed: the MUSDB18 songs are for research use and nothing of them may be published.
 on:
+  push:
+    branches: ['claude/project-thread-rjd8nx']
+    paths: ['tools/lyrics_bench/**', '.github/workflows/lyrics-bench.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: lyrics-bench-${{ github.sha }}
-  cancel-in-progress: true
 env:
   REL: https://github.com/thaglen/yourbeat/releases/download
+  NOTEXT: '1'
 jobs:
   split:
-    strategy: { fail-fast: false, matrix: { group: [0, 1, 2, 3, 4] } }
+    strategy: { fail-fast: false, matrix: { group: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] } }
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - uses: actions/cache@v4
         id: c
-        with: { path: work, key: "stems-lite-v1-${{ matrix.group }}" }
+        with: { path: work, key: "stems-lite-v2-${{ matrix.group }}" }
       - if: steps.c.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y -q ffmpeg >/dev/null; pip install -q numpy onnxruntime==1.24.4 soundfile soxr
-          mkdir -p work && cd work && git clone -q --depth 1 https://github.com/f90/jamendolyrics songs && rm -rf songs/.git
-          python ../tools/lyrics_bench/prep.py ${{ matrix.group }} 5
+          mkdir -p work && cd work
+          python ../tools/lyrics_bench/prep.py ${{ matrix.group }} 10
           curl -sSLO $REL/models-v1/htdemucs_6s_seg3p9.onnx
-          sed 's/$/\n/' names.txt | grep . | xargs -d '\n' -P4 -n1 python ../tools/lyrics_bench/split.py htdemucs_6s_seg3p9.onnx 171990
-          rm -rf *.onnx songs/mp3; ls stem
+          xargs -a names.txt -P4 -n1 python ../tools/lyrics_bench/split.py htdemucs_6s_seg3p9.onnx 171990
+          rm -f *.onnx; ls stem
   run:
     needs: split
     strategy:
       fail-fast: false
       matrix:
-        group: [0, 1, 2, 3, 4]
-        what: [base, r100]  # base: 1.0.2 and earlier, r100: the app since 1.0.3; also: large-v3, Qwen/Qwen3-ASR-1.7B, any name in exp.py
+        group: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        what: [app, qwen, cohere]
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - uses: actions/cache/restore@v4
-        with: { path: work, key: "stems-lite-v1-${{ matrix.group }}", fail-on-cache-miss: true }
+        with: { path: work, key: "stems-lite-v2-${{ matrix.group }}", fail-on-cache-miss: true }
       - run: |
           pip install -q numpy onnxruntime==1.24.4 soundfile soxr
-          cd work; mkdir -p models res cache; ls stem
+          cd work; mkdir -p models res cache; B=../tools/lyrics_bench; export PYTHONPATH=$PWD/$B T=4
           for f in encoder.onnx decoder.onnx mel.bin vocab.bin config.json; do curl -sSL -o models/whisper_$f $REL/whisper-v1/whisper_$f; done
-          export PYTHONPATH=$PWD/../tools/lyrics_bench
+          TORCH="pip install -q torch --index-url https://download.pytorch.org/whl/cpu"
           case "${{ matrix.what }}" in
-            base|b*|r*) T=4 python ../tools/lyrics_bench/exp.py ${{ matrix.what }};;
-            Qwen*) pip install -q torch --index-url https://download.pytorch.org/whl/cpu; pip install -q qwen-asr; for m in ${{ matrix.what }}; do python ../tools/lyrics_bench/big.py $m; done;;
-            *) pip install -q faster-whisper; for m in ${{ matrix.what }}; do python ../tools/lyrics_bench/big.py $m; done;;
+            app) H=https://huggingface.co/redbaty/ytm-lyrics-aligner/resolve/main
+                 curl -sSL -o models/ctc.onnx $H/aligner-int8.onnx; curl -sSL -o models/ctc-vocab.json $H/vocab.json
+                 python $B/big.py ctc mix stem b100 vox; python $B/exp.py base; python $B/exp.py r100; python $B/timing.py; python $B/big.py app;;
+            qwen) $TORCH; pip install -q qwen-asr; python $B/big.py Qwen/Qwen3-ASR-1.7B stem b30 vox;;
+            cohere) $TORCH; pip install -q "transformers[audio]>=5.27.0"; python $B/big.py CohereLabs/cohere-transcribe-2.0-nano stem b100; python $B/big.py CohereLabs/cohere-transcribe-2.0 stem b100;;
           esac

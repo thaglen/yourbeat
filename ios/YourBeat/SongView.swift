@@ -23,6 +23,7 @@ struct SongView: View {
     @State private var newName = ""
     @State private var detecting = false
     @State private var autoLyrics = false
+    @State private var autoTime = false   // new lyrics were pasted: time them to the vocals
     @State private var findingChords = false
     @State private var stage: StageMode?
     @State private var saveSoon: Task<Void, Never>?
@@ -60,7 +61,7 @@ struct SongView: View {
                             ChordsCard(song: song, finding: findingChords, onFind: findChords) { player.seek(to: $0) }
                         }
                         if !splitting {
-                            LyricsCard(song: song, player: player, autoWrite: $autoLyrics, onSave: saveLyrics) { stage = .karaoke }
+                            LyricsCard(song: song, player: player, autoWrite: $autoLyrics, autoTime: $autoTime, onSave: saveLyrics) { stage = .karaoke }
                         }
                         speedKey(song)
                         loopMarkers(song)
@@ -259,9 +260,13 @@ struct SongView: View {
     }
 
     private func saveLyrics(_ l: LyricsSave) {
+        // the lyrics were edited while they were being timed: these times no longer fit
+        if l.source == .synced, l.words != nil, song?.lyricLines.joined(separator: "\n") != l.text { return }
+        if l.retime { autoTime = true }
         update { s in
             s.lyrics = l.text
             s.lyricTimes = l.times
+            if let w = l.words { s.lyricWordTimes = w } else if l.text == nil { s.lyricWordTimes = nil }
             s.lyricsByAI = l.ai
             switch l.source {
             case .written: s.lyricsWritten = l.text; s.lyricsWrittenTimes = l.times; s.lyricsEdited = false

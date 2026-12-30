@@ -6,7 +6,7 @@ import SwiftUI
 /// The model (about 800 MB, int8) is downloaded once from the project's "whisper-v1" release (tools/export_whisper.py).
 /// The vocal stem is cut at the quiet gaps between phrases into pieces of up to 28 s (stretches with no singing are
 /// skipped, which stops Whisper inventing words over instrumentals), and each piece is transcribed with timestamps,
-/// so each phrase becomes a lyric line with its own start time. Whisper listens to the vocals with the full song
+/// so each phrase becomes a lyric line. Where the model listens while it writes each word gives the time of every word. Whisper listens to the vocals with the full song
 /// mixed back in at the same level, which it understands better than bare vocals. A piece that comes back stuck in a loop, or with
 /// far too few words for the singing in it, is read again in two halves.
 /// tools/lyrics_bench measures all this on 20 songs with known lyrics; keep the two in step.
@@ -60,30 +60,38 @@ enum Whisper {
 
     // MARK: transcription
 
-    struct Segment { var start: Double; var end: Double; var words: [(text: String, prob: Float)] }
+    /// A sung phrase. `starts` has the time each word is sung, in seconds.
+    struct Segment { var start: Double; var end: Double; var words: [(text: String, prob: Float)]; var starts: [Double] }
 
     /// Transcribes a song. `vocals` (16 kHz mono) decides where there is singing; `listen` is the same stretch of time
     /// as Whisper should hear it (see `blend`), or nil to use the bare vocals. `progress` gets (piece, pieces).
     static func transcribe(_ vocals: [Float], listen: [Float]? = nil, progress: @escaping @Sendable (Int, Int) -> Void) throws -> [Segment] {
+        if chunks(vocals).isEmpty { return [] }
+        return try transcribe(vocals, listen: listen, engine: Engine(), progress: progress).segments
+    }
+
+    /// The same with an engine that's already loaded. Also returns the pieces that were read, as sample ranges.
+    static func transcribe(_ vocals: [Float], listen: [Float]?, engine: Engine, progress: @escaping @Sendable (Int, Int) -> Void) throws
+        -> (segments: [Segment], pieces: [(Int, Int)]) {
         let pieces = chunks(vocals)
-        if pieces.isEmpty { return [] }
         var heard = listen ?? vocals
         if heard.count < vocals.count { heard += [Float](repeating: 0, count: vocals.count - heard.count) }
-        let engine = try Engine()
         let level = singingLevel(vocals)
-        var out: [Segment] = []
+        var out: [Segment] = [], ranges: [(Int, Int)] = []
         for (k, p) in pieces.enumerated() {
             progress(k + 1, pieces.count)
             for r in try read(engine, vocals, heard, p.0, p.1, level: level, depth: 2) {
+                ranges.append((r.from, r.to))
                 let toks = r.stuck ? trimmed(r.tokens, eot: engine.cfg.eot) : r.tokens
                 if toks.isEmpty || average(toks) < -1.2 { continue }   // nothing but guesses
                 let off = Double(r.from) / 16_000, pieceEnd = Double(r.to - r.from) / 16_000
-                for s in engine.segments(toks, pieceSeconds: pieceEnd) {
-                    out.append(Segment(start: off + min(s.start, pieceEnd), end: off + min(max(s.end, s.start), pieceEnd), words: s.words))
+                for s in engine.segments(toks, pieceSeconds: pieceEnd, times: r.times) {
+                    out.append(Segment(start: off + min(s.start, pieceEnd), end: off + min(max(s.end, s.start), pieceEnd), words: s.words,
+                                       starts: s.starts.map { off + min($0, pieceEnd) }))
                 }
             }
         }
-        return out
+        return (out, ranges)
     }
 
     /// The vocals with the full song added, kept under full scale. Both are 16 kHz mono with peaks near 0.9.
@@ -102,14 +110,15 @@ enum Whisper {
     /// A token and the natural log of its probability.
     typealias Token = (id: Int, logp: Float)
     /// What Whisper made of one stretch of the song. `stuck`: it never reached the end, or repeats itself endlessly.
-    struct Reading { var from: Int; var to: Int; var tokens: [Token]; var stuck: Bool }
+    /// `times`: when each text token is sung, in seconds from the start of the stretch (nil if that couldn't be told; without the tokens `trimmed` drops).
+    struct Reading { var from: Int; var to: Int; var tokens: [Token]; var stuck: Bool; var times: [Double]? }
 
     static func average(_ t: [Token]) -> Float { t.isEmpty ? -9 : t.reduce(0) { $0 + $1.logp } / Float(t.count) }
 
     /// Reads a stretch. If the result looks wrong, reads it again in two halves cut at a quiet moment, and keeps the better one.
     private static func read(_ engine: Engine, _ vocals: [Float], _ heard: [Float], _ from: Int, _ to: Int, level: Float, depth: Int) throws -> [Reading] {
         let r = try autoreleasepool { try engine.read(Array(heard[from..<to])) }
-        let whole = Reading(from: from, to: to, tokens: r.tokens, stuck: r.stuck)
+        let whole = Reading(from: from, to: to, tokens: r.tokens, stuck: r.stuck, times: r.times)
         let sung = singing(vocals, from, to, level: level)
         let words = engine.wordCount(r.tokens), loops = r.stuck || engine.repetitive(r.tokens)
         guard suspicious(words: words, sung: sung, average: average(r.tokens), stuck: loops), depth > 0, to - from > 8 * 16_000 else { return [whole] }
@@ -138,7 +147,7 @@ enum Whisper {
         let r = loudness(x, 0, x.count)
         return r.isEmpty ? 0.01 : max(0.01, r.sorted()[Int(Double(r.count) * 0.95)] * 0.12)
     }
-    private static func loudness(_ x: [Float], _ from: Int, _ to: Int) -> [Float] {
+    static func loudness(_ x: [Float], _ from: Int, _ to: Int) -> [Float] {
         let hop = 800
         return x.withUnsafeBufferPointer { p in
             (0..<max(0, (to - from) / hop)).map { var r: Float = 0; vDSP_rmsqv(p.baseAddress! + from + $0 * hop, 1, &r, vDSP_Length(hop)); return r }
@@ -233,6 +242,7 @@ enum Whisper {
         let cfg: Config
         let enc: OpaquePointer, dec: OpaquePointer
         let mel: [Float]          // [mel_bins x 201]
+        let canTime: Bool         // the decoder shows where it listens, so words can be timed
         let vocab: [[UInt8]]
         private let cosT: [Float], sinT: [Float]   // [400 x 201] DFT matrices
         private let selfK: Buffer<Float>, selfV: Buffer<Float>   // decoder cache
@@ -265,6 +275,7 @@ enum Whisper {
             guard let e = yb_session_create(Whisper.dir.appendingPathComponent("whisper_encoder.onnx").path, threads, 0, 1, &err, 1024) else {
                 throw LyricsWriter.Failure(text: "Couldn't start the lyrics model: \(String(cString: err))")
             }
+            let shows = Whisper.showAttention()
             guard let d = yb_session_create(Whisper.dir.appendingPathComponent("whisper_decoder.onnx").path, threads, 0, 1, &err, 1024) else {
                 yb_session_release(e)
                 throw LyricsWriter.Failure(text: "Couldn't start the lyrics model: \(String(cString: err))")
@@ -273,6 +284,7 @@ enum Whisper {
             selfK = Buffer(count: c.layers * c.heads * c.cache * c.head_dim, zero: 0)
             selfV = Buffer(count: c.layers * c.heads * c.cache * c.head_dim, zero: 0)
             enc = e; dec = d
+            canTime = shows
         }
 
         deinit { yb_session_release(enc); yb_session_release(dec) }
@@ -310,15 +322,26 @@ enum Whisper {
             return out
         }
 
-        /// Reads one piece (up to 30 s) with timestamps.
-        func read(_ audio: [Float]) throws -> (tokens: [Token], stuck: Bool) {
-            let L = cfg.layers, H = cfg.heads, HD = cfg.head_dim, C = cfg.cache, V = cfg.vocab
+        /// A piece of audio as the decoder needs it: the encoder's keys and values for every decoder layer.
+        struct Encoded { let k: Buffer<Float>, v: Buffer<Float>, seconds: Double }
+
+        func encode(_ audio: [Float]) throws -> Encoded {
+            let L = cfg.layers, H = cfg.heads, HD = cfg.head_dim
             let i64 = { (x: Int) in Int64(x) }
             let feats = Buffer(features(audio), zero: Float(0))
             let crossShape = [i64(L), i64(H), 1500, i64(HD)]
             let crossK = Buffer(count: L * H * 1500 * HD, zero: Float(0)), crossV = Buffer(count: L * H * 1500 * HD, zero: Float(0))
             try Whisper.runModelRaw(enc, [("input_features", feats.raw, [1, i64(cfg.mel_bins), 3000], 1)],
                                     [("cross_k", crossK.raw, crossShape), ("cross_v", crossV.raw, crossShape)])
+            return Encoded(k: crossK, v: crossV, seconds: Double(audio.count) / 16_000)
+        }
+
+        /// Reads one piece (up to 30 s) with timestamps. `times` has the moment each text token is sung.
+        func read(_ audio: [Float]) throws -> (tokens: [Token], stuck: Bool, times: [Double]?) {
+            let L = cfg.layers, H = cfg.heads, HD = cfg.head_dim, C = cfg.cache, V = cfg.vocab
+            let i64 = { (x: Int) in Int64(x) }
+            let heard = try encode(audio), crossK = heard.k, crossV = heard.v
+            let crossShape = [i64(L), i64(H), 1500, i64(HD)]
             let cacheShape = [i64(L), i64(H), i64(C), i64(HD)]
             for i in 0..<selfK.count { selfK[i] = 0; selfV[i] = 0 }
             let logits = Buffer(count: V, zero: Float(0))
@@ -353,7 +376,116 @@ enum Whisper {
                 input = [tok.id]
                 if Whisper.repeating(out.map { $0.id }.filter { $0 < cfg.eot }) { break }
             }
-            return (out, stuck)
+            let kept = stuck ? Whisper.trimmed(out, eot: cfg.eot) : out
+            return (out, stuck, try times(of: kept.map { $0.id }.filter { $0 < cfg.eot }, in: heard))
+        }
+
+        // MARK: when each word is sung
+
+        /// The decoder heads that follow the audio word by word (OpenAI's list for large-v3-turbo): (0 = layer 2, 1 = layer 3; head).
+        private static let followers = [(0, 4), (0, 11), (1, 3), (1, 6), (1, 11), (1, 14)]
+        /// The attention moves to a word a little after its sound starts (measured on songs with known word times).
+        private static let attentionDelay = 0.25
+
+        /// When each text token is sung, in seconds. The whole text goes through the decoder once more; as it reads each word,
+        /// it listens to the place where that word is sung. The best path through those places, always moving forward, gives the times.
+        func times(of text: [Int], in heard: Encoded) throws -> [Double]? {
+            guard canTime, !text.isEmpty else { return nil }
+            let L = cfg.layers, H = cfg.heads, HD = cfg.head_dim, C = cfg.cache
+            let i64 = { (x: Int) in Int64(x) }
+            let head = [cfg.sot, cfg.en, cfg.transcribe, cfg.no_timestamps]
+            let ids = head + text.prefix(C - head.count - 1) + [cfg.eot], n = ids.count
+            let toks = Buffer(ids.map { Int64($0) }, zero: Int64(0)), off = Buffer([Int64(0)], zero: Int64(0))
+            let cacheShape = [i64(L), i64(H), i64(C), i64(HD)], crossShape = [i64(L), i64(H), 1500, i64(HD)]
+            let looks = [Buffer(count: H * n * 1500, zero: Float(0)), Buffer(count: H * n * 1500, zero: Float(0))]
+            // offset 0: nothing in the cache is used, whatever is in it
+            try Whisper.runModelRaw(dec, [("tokens", toks.raw, [1, i64(n)], 7), ("self_k", selfK.raw, cacheShape, 1),
+                                          ("self_v", selfV.raw, cacheShape, 1), ("offset", off.raw, [1], 7),
+                                          ("cross_k", heard.k.raw, crossShape, 1), ("cross_v", heard.v.raw, crossShape, 1)],
+                                    zip(Whisper.attentionOutputs, looks).map { ($0, $1.raw, [i64(H), i64(n), 1500]) })
+            let frames = min(1500, max(1, Int(heard.seconds * 50)))
+            var score = [Float](repeating: 0, count: n * frames)
+            for (layer, h) in Self.followers {
+                var w = [Float](repeating: 0, count: n * frames)
+                for r in 0..<n {
+                    let row = looks[layer].p + (h * n + r) * 1500
+                    var sum: Float = 0
+                    vDSP_sve(row, 1, &sum, vDSP_Length(frames))
+                    let g = 1 / max(sum, 1e-9)
+                    // median of 7 frames
+                    withUnsafeTemporaryAllocation(of: Float.self, capacity: 7) { m in
+                        for f in 0..<frames {
+                            for q in 0..<7 {
+                                let v = row[min(frames - 1, max(0, f + q - 3))]
+                                var z = q
+                                while z > 0 && m[z - 1] > v { m[z] = m[z - 1]; z -= 1 }
+                                m[z] = v
+                            }
+                            w[r * frames + f] = m[3] * g
+                        }
+                    }
+                }
+                // each moment compared over all words
+                for f in 0..<frames {
+                    var sum: Float = 0, sq: Float = 0
+                    for r in 0..<n { sum += w[r * frames + f] }
+                    let mean = sum / Float(n)
+                    for r in 0..<n { let d = w[r * frames + f] - mean; sq += d * d }
+                    let g = 1 / ((sq / Float(n)).squareRoot() + 1e-9)
+                    for r in 0..<n { score[r * frames + f] += (w[r * frames + f] - mean) * g }
+                }
+            }
+            // the row before the first word takes the time before it is sung, and the last row the time after the last word
+            let first = head.count - 1
+            let path = Self.path(Array(score[(first * frames)...]), rows: n - first, frames: frames)
+            var out = path[1..<(path.count - 1)].map { max(0, Double($0) / 50 - Self.attentionDelay) }
+            while out.count < text.count { out.append(out.last ?? 0) }
+            return out
+        }
+
+        /// The first frame of every row on the best path that only moves forward (each row gets at least one frame).
+        static func path(_ m: [Float], rows: Int, frames: Int) -> [Int] {
+            if frames < rows { return (0..<rows).map { $0 * frames / rows } }
+            var best = [Float](repeating: -.greatestFiniteMagnitude, count: rows)
+            var stepped = [Bool](repeating: false, count: rows * frames)
+            best[0] = m[0]
+            for f in 1..<max(1, frames) {
+                for r in stride(from: min(rows - 1, f), through: 0, by: -1) {
+                    if r > 0 && best[r - 1] > best[r] { best[r] = best[r - 1]; stepped[r * frames + f] = true }
+                    best[r] += m[r * frames + f]
+                }
+            }
+            var start = [Int](repeating: 0, count: rows), r = rows - 1
+            for f in stride(from: frames - 1, to: 0, by: -1) where stepped[r * frames + f] { start[r] = f; r -= 1 }
+            return start
+        }
+
+        /// When each of these words is sung in a piece of audio, in seconds from its start.
+        func time(_ words: [String], in audio: [Float]) throws -> [Double] {
+            var ids: [Int] = [], first: [Int] = []
+            for w in words { first.append(ids.count); ids += tokens(" " + w) }
+            guard let t = try times(of: ids, in: encode(audio)) else {
+                throw LyricsWriter.Failure(text: "The lyrics model can't time words. There may be too little free space on this iPhone, or you can delete the model in Settings and download it again.")
+            }
+            return first.map { t[min($0, t.count - 1)] }
+        }
+
+        private lazy var tokenIds: [[UInt8]: Int] = {
+            var d: [[UInt8]: Int] = [:]
+            for (i, b) in vocab.prefix(cfg.eot).enumerated() where !b.isEmpty && d[b] == nil { d[b] = i }
+            return d
+        }()
+
+        /// Text as Whisper tokens, longest match first.
+        func tokens(_ s: String) -> [Int] {
+            var b = Array(s.utf8)[...], out: [Int] = []
+            while !b.isEmpty {
+                var n = min(b.count, 30)
+                while n > 1 && tokenIds[Array(b.prefix(n))] == nil { n -= 1 }
+                if let id = tokenIds[Array(b.prefix(n))] { out.append(id) }
+                b = b.dropFirst(n)
+            }
+            return out
         }
 
         /// Whisper's rules for picking the next token, with timestamps.
@@ -395,15 +527,24 @@ enum Whisper {
             return (textArg, textMax - lse)
         }
 
-        /// Splits the tokens into timed segments of words.
-        func segments(_ toks: [Token], pieceSeconds: Double) -> [Segment] {
+        /// Splits the tokens into timed segments of words. `times` has when each text token is sung; without it a phrase's words are spread evenly.
+        func segments(_ toks: [Token], pieceSeconds: Double, times: [Double]? = nil) -> [Segment] {
             let tb = cfg.timestamp_begin
             var out: [Segment] = []
             var start: Double? = nil
             var cur: [Token] = []
+            var read = 0   // text tokens before `cur`
             func flush(end: Double) {
                 let words = self.words(cur)
-                if !words.isEmpty { out.append(Segment(start: start ?? 0, end: end, words: words)) }
+                if !words.isEmpty {
+                    let from = start ?? 0, n = Double(words.count), length = max(0.2, end - from)
+                    let starts = words.enumerated().map { k, w -> Double in
+                        if let times, read + w.token < times.count { return times[read + w.token] }
+                        return from + length * Double(k) / n
+                    }
+                    out.append(Segment(start: from, end: end, words: words.map { ($0.text, $0.prob) }, starts: starts))
+                }
+                read += cur.count
                 cur = []
             }
             for (t, p) in toks {
@@ -428,21 +569,61 @@ enum Whisper {
 
         func wordCount(_ toks: [Token]) -> Int { words(toks.filter { $0.id < cfg.eot }).count }
 
-        /// Joins tokens into words (a token starting with a space starts a word). A word's certainty is its least sure token.
-        private func words(_ toks: [Token]) -> [(text: String, prob: Float)] {
-            var out: [(bytes: [UInt8], prob: Float)] = []
-            for (t, logp) in toks where t < vocab.count {
+        /// Joins tokens into words (a token starting with a space starts a word). A word's certainty is its least sure token;
+        /// `token` is the position of its first token.
+        private func words(_ toks: [Token]) -> [(text: String, prob: Float, token: Int)] {
+            var out: [(bytes: [UInt8], prob: Float, token: Int)] = []
+            for (k, (t, logp)) in toks.enumerated() where t < vocab.count {
                 let p = exp(logp)
                 let b = vocab[t]
                 if b.isEmpty { continue }
-                if b.first == 32 || out.isEmpty { out.append((Array(b.drop { $0 == 32 }), p)) }
+                if b.first == 32 || out.isEmpty { out.append((Array(b.drop { $0 == 32 }), p, k)) }
                 else { out[out.count - 1].bytes += b; out[out.count - 1].prob = min(out[out.count - 1].prob, p) }
             }
             return out.compactMap { w in
                 let s = String(decoding: w.bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
-                return s.isEmpty ? nil : (s, w.prob)
+                return s.isEmpty ? nil : (s, w.prob, w.token)
             }
         }
+    }
+
+    // MARK: showing where the decoder listens
+
+    /// The attention over the audio in the last two decoder layers, by the names the export gave them.
+    static let attentionOutputs = ["/Softmax_5_output_0", "/Softmax_7_output_0"]
+
+    /// The downloaded decoder computes where it listens for each word but doesn't hand it out. A model file is a list of fields that
+    /// may be continued at its end, so adding the two names there as outputs (60 bytes) is enough, with nothing to download again.
+    static func showAttention() -> Bool {
+        let file = dir.appendingPathComponent("whisper_decoder.onnx"), extra = attentionFields
+        do {
+            let h = try FileHandle(forReadingFrom: file)
+            let size = try h.seekToEnd()
+            guard size > UInt64(extra.count) else { try h.close(); return false }
+            try h.seek(toOffset: size - UInt64(extra.count))
+            let tail = try h.readToEnd()
+            try h.close()
+            if tail == extra { return true }
+            // work on a copy (which takes no extra space on the iPhone), so a stop halfway can't damage the model
+            let tmp = dir.appendingPathComponent("whisper_decoder.new")
+            try? FileManager.default.removeItem(at: tmp)
+            try FileManager.default.copyItem(at: file, to: tmp)
+            let w = try FileHandle(forWritingTo: tmp)
+            try w.seekToEnd()
+            try w.write(contentsOf: extra)
+            try w.close()
+            guard rename(tmp.path, file.path) == 0 else { return false }   // swaps them in one step
+            var u = file
+            var rv = URLResourceValues(); rv.isExcludedFromBackup = true
+            try? u.setResourceValues(rv)
+            return true
+        } catch { return false }
+    }
+
+    /// ModelProto.graph (7) { output (12) { name (1), type (2) { tensor_type (1) { elem_type (1) = float } } } }
+    static var attentionFields: Data {
+        func field(_ number: UInt8, _ body: [UInt8]) -> [UInt8] { precondition(body.count < 128); return [number << 3 | 2, UInt8(body.count)] + body }
+        return Data(field(7, attentionOutputs.flatMap { field(12, field(1, Array($0.utf8)) + field(2, field(1, [8, 1]))) }))
     }
 
     // MARK: running a model
