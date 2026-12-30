@@ -1,5 +1,5 @@
 """exp.py CONFIG songs... : decode with a config, save per-piece candidates and score"""
-import sys,json,time,zlib,soundfile as sf,soxr; from wh import *
+import os,sys,json,time,zlib,soundfile as sf,soxr; from wh import *
 def loop_strict(t):
     # stuck only if the last 30+ text tokens are one unit (<=12 tokens) over and over, 8 times or more
     t=[x for x in t if x<EOT]
@@ -17,6 +17,7 @@ def mix16(n):
     return np.load(f)
 def blend(st,mx,g):  # stem + g * mix; both peak 0.9
     k=min(len(st),len(mx)); y=st[:k]+g*mx[:k]; return (y*.9/max(.9,abs(y).max())).astype(np.float32)
+LOG=not os.environ.get('NOTEXT')   # the MUSDB songs are for research only: print counts, never their words
 CFG={
  'base':dict(),
  'nolimit':dict(maxtok=440,repeat=loop_strict),
@@ -111,5 +112,5 @@ if __name__=='__main__':
         f=f'res/{cfg}.{tag}.{n}.json'; t0=time.time()
         o=json.load(open(f)) if os.path.exists(f) else run(cfg,n,tag)
         r=ref(n); S,Dd,I,_=align(r,norm(text(o)))
-        print(f"WER app-{cfg}|{n}|{S}|{Dd}|{I}|{len(r)}",flush=True); print("HYP "+json.dumps(dict(m="app-"+cfg,n=n,o=[dict(p,toks=[(t,round(q,2)) for t,q in p["toks"]]) for p in o])),flush=True)
+        print(f"WER app-{cfg}|{n}|{S}|{Dd}|{I}|{len(r)}",flush=True); LOG and print("HYP "+json.dumps(dict(m="app-"+cfg,n=n,o=[dict(p,toks=[(t,round(q,2)) for t,q in p["toks"]]) for p in o])),flush=True)
         print(f"{cfg:8} {n[:26]:26} {(S+Dd+I)/len(r):.3f} S{S} D{Dd} I{I} /{len(r)} {[(round(p['s']/16000),round(p['e']/16000),len(p['toks']),p['why'],round(p['avg'],2)) for p in o if p['why']!='eot' or p['avg']<-.7]} {time.time()-t0:.0f}s",flush=True)

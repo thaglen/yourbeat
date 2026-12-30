@@ -138,5 +138,6 @@ def align(r,h):
         elif i and d[i,j]==d[i-1,j]+1: De+=1; ops.append(('D',r[i-1],'')); i-=1
         else: I+=1; ops.append(('I','',h[j-1])); j-=1
     return S,De,I,ops[::-1]
-def ref(n): return norm(open(f'songs/lyrics/{n}.txt').read())
+SONGS=json.load(open('songs.json')) if os.path.exists('songs.json') else {}   # {name: {text, lines:[{start,text}]}}
+def ref(n): return norm(SONGS[n]['text'])
 import glob
