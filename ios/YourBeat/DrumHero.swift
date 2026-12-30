@@ -102,6 +102,38 @@ enum DrumListener {
     /// "hits" that a silent stretch seems to have once it's turned up.
     static func hits(_ x: [Float]) -> [DrumHit] { gate(DrumTranscriber.hits(x, faintTicks: (0.3, 0.4)), x) }
 
+    /// Hits in your playing. The transcriber measures each drum against the others it hears, so a take on the snare alone would
+    /// seem to have quiet kicks and hi-hats in it. Here each hit must also have the sound of its drum: lows for a kick,
+    /// more body than hiss for a snare or tom, and hiss for a cymbal.
+    static func played(_ x: [Float]) -> [DrumHit] {
+        let found = hits(x), n = x.count / DrumTranscriber.hop, bands = DrumTranscriber.bands, mid = DrumTranscriber.mid
+        guard !found.isEmpty else { return [] }
+        let V = DrumTranscriber.spectrum(x, frames: n)
+        return found.filter { h in
+            let f = Int((h.time * 100).rounded())
+            guard f + 6 <= n else { return true }
+            // what the hit added, band by band
+            let before = max(0, f - 4)..<max(1, f - 1)
+            var low = 1e-9, body = 1e-9, noise = 1e-9, air = 1e-9
+            for b in 0..<bands {
+                func power(_ r: Range<Int>) -> Double { r.reduce(0) { $0 + Double(V[$1 * bands + b] * V[$1 * bands + b]) } / Double(r.count) }
+                let more = max(1e-9, power(f..<(f + 6)) - power(before))
+                switch mid[b] {
+                case 40..<125: low += more
+                case 150..<350: body += more
+                case 1500..<7000: noise += more
+                case 7000..<17000: air += more
+                default: break
+                }
+            }
+            switch h.drum.group {
+            case .kick: return log2(low / body) > -2.5 && log2(low / noise) > -0.5
+            case .snare, .tom: return body > air
+            case .cymbal: return log2(noise / air) < 3.4
+            }
+        }
+    }
+
     static func gate(_ hits: [DrumHit], _ x: [Float]) -> [DrumHit] {
         let step = Int(kSampleRate / 50), n = x.count / step
         guard n > 5 else { return [] }
@@ -230,7 +262,7 @@ final class LiveDrums {
         let start = end - Double(samples.count) / rate
         let ready = end - 0.08      // a hit needs a moment of sound after it to be told apart
         var out: [(host: Double, group: DrumGroup)] = []
-        for h in DrumListener.hits(x) {
+        for h in DrumListener.played(x) {
             let t = start + h.time, g = h.drum.group
             guard t <= ready, t > upTo - 0.04, !reported.contains(where: { $0.group == g && abs($0.host - t) < 0.05 }) else { continue }
             out.append((t, g))
@@ -274,7 +306,7 @@ enum DrumScorer {
             return .failure(GameError.msg("There are no drums in this stretch of the song. Pick another part of the song."))
         }
         // your playing, with hits together as one
-        let heard = DrumChart.group(DrumListener.hits(DrumListener.resample(mic, from: micRate)))
+        let heard = DrumChart.group(DrumListener.played(DrumListener.resample(mic, from: micRate)))
             .map { (time: Double($0.frame) / kSampleRate, groups: $0.groups.intersection(level.groups.union([.tom]))) }
             .filter { !$0.groups.isEmpty }
 
@@ -298,15 +330,18 @@ enum DrumScorer {
             }
             guard let j = best?.j else { continue }
             used[j] = true
-            let off = heard[j].time - e.mic
-            quality[i] = abs(off) <= 0.05 ? 1 : abs(off) <= 0.1 ? 0.7 : 0.4
-            offsets.append(off)
             // the hands and feet don't land at quite the same time, so look a little to both sides
             var found = heard[j].groups
             for k in [j - 1, j + 1] where heard.indices.contains(k) && abs(heard[k].time - heard[j].time) <= 0.06 { found.formUnion(heard[k].groups) }
             let got = want.filter { $0.heard(in: found) }
             for g in got { drums[g]!.hits += 1 }
-            right[i] = Double(got.count) / Double(want.count)
+            guard !got.isEmpty else { continue }   // the wrong drum altogether is a miss, as it is while you play
+            let off = heard[j].time - e.mic
+            quality[i] = abs(off) <= 0.05 ? 1 : abs(off) <= 0.1 ? 0.7 : 0.4
+            offsets.append(off)
+            // cymbals are easily heard in the hiss of a snare, so they say less about whether you hit the right drums
+            func worth(_ g: Set<DrumGroup>) -> Double { g.reduce(0) { $0 + ($1 == .cymbal ? 0.5 : 1) } }
+            right[i] = worth(Set(got)) / worth(want)
         }
 
         // extra hits: not near any note of the whole part (in the easy level the other drums are free)

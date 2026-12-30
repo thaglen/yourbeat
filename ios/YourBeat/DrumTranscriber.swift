@@ -14,7 +14,7 @@ struct DrumHit: Equatable { var time: Double; var drum: Drum }  // seconds
 enum DrumTranscriber {
     static let N = 1024, hop = 441, bands = 28, layers = 3
     private static let edges: [Double] = (0...bands).map { 35 * pow(16000 / 35, Double($0) / Double(bands)) }
-    private static let mid: [Double] = (0..<bands).map { (edges[$0] * edges[$0 + 1]).squareRoot() }
+    static let mid: [Double] = (0..<bands).map { (edges[$0] * edges[$0 + 1]).squareRoot() }
 
     /// `faintTicks`: how loud a hi-hat has to be next to the others, from the least to the most strict.
     static func hits(_ x: [Float], faintTicks: (Double, Double) = (0.1, 0.25)) -> [DrumHit] {
@@ -75,7 +75,7 @@ enum DrumTranscriber {
     private static func time(_ f: Int) -> Double { Double(f * hop) / kSampleRate }
 
     /// Level in 28 bands from 35 Hz to 16 kHz, every 10 ms.
-    private static func spectrum(_ x: [Float], frames n: Int) -> [Float] {
+    static func spectrum(_ x: [Float], frames n: Int) -> [Float] {
         var V = [Float](repeating: 0, count: n * bands)
         guard let dft = vDSP.DFT(count: N, direction: .forward, transformType: .complexReal, ofType: Float.self) else { return V }
         let half = N / 2, wide = kSampleRate / Double(N)

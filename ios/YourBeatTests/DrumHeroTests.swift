@@ -120,8 +120,8 @@ final class DrumHeroTests: XCTestCase {
         for t in Set(s.hits.map { Int($0.t * 1000) }) { ScoreTests().hit(&y, Double(t) / 1000, .snare, &rng) }
         let wrong = try score(s.id, .full, mic(y, late: 0))
         show("all on the snare", wrong)
-        XCTAssertLessThan(wrong.notes ?? 100, 60)
-        XCTAssertLessThan(wrong.score, good.score - 15)
+        XCTAssertLessThan(wrong.drums.first { $0.group == .kick }?.hits ?? 99, 5)
+        XCTAssertLessThan(wrong.score, good.score - 20)
 
         // nobody playing
         do {
