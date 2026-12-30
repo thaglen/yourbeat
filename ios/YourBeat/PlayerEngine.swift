@@ -40,6 +40,18 @@ final class PlayerEngine: ObservableObject {
                   let pt = node.playerTime(forNodeTime: nt) else { return nil }
             return pt.sampleTime
         }
+        /// The last rendered sample of this track and when it was, in host-clock seconds. A new engine needs a moment
+        /// before it has rendered anything.
+        func clock(waiting sec: Double) -> (sample: Int64, host: Double)? {
+            let end = PlayerEngine.nowSec + sec
+            while true {
+                if let t = node.lastRenderTime, t.isSampleTimeValid, t.isHostTimeValid {
+                    return (t.sampleTime, AVAudioTime.seconds(forHostTime: t.hostTime))
+                }
+                if PlayerEngine.nowSec >= end { return nil }
+                usleep(2000)
+            }
+        }
     }
 
     private(set) var engine = AVAudioEngine()
@@ -86,7 +98,7 @@ final class PlayerEngine: ObservableObject {
         timeline.append(seg)
         if timeline.count > 400 { timeline.removeFirst(timeline.count - 400) }
     }
-    static var nowSec: Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
+    nonisolated static var nowSec: Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
     private(set) var rate = 1.0
     private(set) var semitones = 0
 
@@ -284,6 +296,7 @@ final class PlayerEngine: ObservableObject {
         if t == rate { return }  // a slider reports the same step many times
         let pos = currentFrame
         rate = t
+        waitForRender()
         for x in allTracks { x.pitch.rate = Float(t) }
         lineUpSoon()
         if isPlaying { mark(PlaySegment(hostSec: PlayerEngine.nowSec, startFrame: pos, leadFrames: 0, rate: t, loop: loop, stopped: false)) }
@@ -292,9 +305,12 @@ final class PlayerEngine: ObservableObject {
     func setSemitones(_ s: Int) {
         if s == semitones { return }
         semitones = s
+        waitForRender()
         for x in allTracks { x.pitch.pitch = Float(s * 100) }
         lineUpSoon()
     }
+
+    var positions: [Int64] { tracks.compactMap(\.position) }
 
     /// How far apart the tracks are, in song frames; nil when it can't be measured.
     var spread: Int64? {
@@ -307,6 +323,14 @@ final class PlayerEngine: ObservableObject {
             usleep(500)
         }
         return best
+    }
+
+    /// Returns just after iOS has rendered a piece of audio, so that a change to all tracks fits in before the next one.
+    private func waitForRender() {
+        guard isPlaying, !offline, let before = tracks.first?.clock(waiting: 0)?.sample else { return }
+        let end = PlayerEngine.nowSec + 0.015
+        while PlayerEngine.nowSec < end, tracks.first?.clock(waiting: 0)?.sample == before { usleep(200) }
+        usleep(2500)  // the first track is done now; let the others finish the same piece
     }
 
     /// The tracks get a new speed one after another. If audio is rendered in between, one track is a few milliseconds
@@ -401,6 +425,10 @@ final class PlayerEngine: ObservableObject {
         isPlaying = false
     }
 
+    /// Seconds between telling the tracks to start and the start itself, and how much of it was left at the last start.
+    private var headStart = 0.08
+    private(set) var startMargin = 0.0
+
     /// Called just before the tracks start; tests use it to stop the engine at the worst moment.
     var beforePlay: ((AVAudioEngine) -> Void)?
 
@@ -467,11 +495,17 @@ final class PlayerEngine: ObservableObject {
                 }
             }
         }
-        let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08))
+        // Every track is told the same sample to start at. With a clock time, each track works out its own sample, and at
+        // any speed but 100% two tracks asked a moment apart came out up to 10 ms apart. All effects of an engine that
+        // hasn't changed speed count samples in step, so the first track's clock is good for all of them.
+        let clock = offline ? nil : tracks.first?.clock(waiting: 0.3)
+        let startSample = (clock?.sample ?? 0) + Int64(headStart * rate * kSampleRate)
+        let startSec = clock.map { $0.host + headStart } ?? PlayerEngine.nowSec
+        let when = clock.map { _ in AVAudioTime(sampleTime: startSample, atRate: kSampleRate) }
         beforePlay?(engine)
         var nodes = all.map(\.0)
         if leadFrames > 0 { nodes += [countInTrack?.node].compactMap { $0 } }
-        guard engine.isRunning, nodes.allSatisfy({ YBPlay($0, offline ? nil : when) }) else {
+        guard engine.isRunning, nodes.allSatisfy({ YBPlay($0, when) }) else {
             // iOS stopped the engine since the check above: start it again, or stay paused at this spot
             stopNodes()
             pausedFrame = from
@@ -479,7 +513,16 @@ final class PlayerEngine: ObservableObject {
             if attempt < 3 { start(from: from, countIn: countIn, attempt: attempt + 1) }
             return
         }
-        mark(PlaySegment(hostSec: AVAudioTime.seconds(forHostTime: when.hostTime), startFrame: from, leadFrames: leadFrames,
+        startMargin = Double(startSample - (tracks.first?.clock(waiting: 0)?.sample ?? 0)) / kSampleRate / rate
+        if clock != nil, startMargin < 0.03, headStart < 0.5 {
+            // Telling the tracks to start took so long that the last ones were told too late, and they would lag
+            // behind the others. Start again with more time.
+            headStart *= 2.5
+            wantsNewEngine = true
+            start(from: from, countIn: countIn, attempt: attempt)
+            return
+        }
+        mark(PlaySegment(hostSec: startSec, startFrame: from, leadFrames: leadFrames,
                          rate: rate, loop: loop.flatMap { from < $0.b ? $0 : nil }, stopped: false))
         isPlaying = true
         updateNowPlaying()

@@ -235,6 +235,26 @@ final class PlayerEngineTests: XCTestCase {
         p.pause()
     }
 
+    /// A new engine after a speed change is a short skip in the music, so one step should rarely need it.
+    func testOneSpeedStepAtATime() async throws {
+        let p = sixTracks(offline: false)
+        p.setLoop((0, length))
+        p.play(countIn: nil)
+        if !p.isPlaying { throw XCTSkip("player test skipped: no audio output on this simulator") }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        var skips = 0
+        for i in 1...12 {
+            let before = p.engine
+            p.setTempo(1 - Double(i % 6) * 0.05)
+            try await Task.sleep(nanoseconds: 700_000_000)
+            if p.engine !== before { skips += 1 }
+            let apart = try XCTUnwrap(p.spread)
+            XCTAssertLessThanOrEqual(apart, 8)
+        }
+        print("player test: \(skips) of 12 single speed steps needed a new engine")
+        p.pause()
+    }
+
     func testFinishedSongGoesBackToTheStart() async throws {
         let p = try playing(from: length / 2)
         for _ in 0..<100 where p.isPlaying { try await Task.sleep(nanoseconds: 100_000_000) }
