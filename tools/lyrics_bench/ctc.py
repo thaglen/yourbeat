@@ -37,10 +37,10 @@ def greedy(lp):
 def cw(w): return [VOC[c] for c in unicodedata.normalize('NFKC',w.lower().replace('’',"'")) if c in VOC and (c.isalnum() or c=="'")]
 def align(lp,ws):
     '''ws: words. returns [(start,end,score)] seconds; CTC viterbi with | between words and at both ends'''
-    tok=[1]; own=[-1]
+    tok=[VOC["|"]]; own=[-1]
     for i,w in enumerate(ws):
         for c in cw(w): tok.append(c); own.append(i)
-        tok.append(1); own.append(-1)
+        tok.append(VOC["|"]); own.append(-1)
     n=len(tok); T=len(lp); st=2*n+1  # blank,tok,blank,tok...
     lab=np.zeros(st,int); lab[1::2]=tok; em=lp[:,lab]
     D=np.full(st,-1e9,np.float64); D[0]=em[0,0]; D[1]=em[0,1]; bp=np.zeros((T,st),np.int8)
@@ -50,7 +50,7 @@ def align(lp,ws):
         a=D; b=np.concatenate(([-1e9],D[:-1])); c=np.where(skip,np.concatenate(([-1e9]*2,D[:-2])),-1e9)
         k=np.argmax(np.stack((a,b,c)),0); D=np.choose(k,(a,b,c))+em[t]; bp[t]=k
     s=st-1 if D[-1]>D[-2] else st-2; path=np.zeros(T,int)
-    for t in range(T-1,-1,-1): path[t]=s; s-=bp[t,s]
+    for t in range(T-1,-1,-1): path[t]=s; s-=int(bp[t,s])
     R=[[None,None,0.,0] for _ in ws]
     for t,s in enumerate(path):
         if s%2 and own[s//2]>=0:

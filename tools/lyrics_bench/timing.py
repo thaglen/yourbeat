@@ -1,7 +1,7 @@
 """Pasted lyrics: time the real words to the vocals and compare line starts with the true ones. hq.py song..."""
 import sys; from paste import *; import exp
 from wh import SONGS
-for n in sys.argv[1:]:
+for n in sys.argv[1:] or [l.strip() for l in open('names.txt') if l.strip()]:
     a=np.load(f'stem/{n}.lite.npy'); HT=[]; O=json.load(open(f'res/r100.lite.{n}.json')); y=exp.blend(a,exp.mix16(n),1.)
     for p in O:
         tx=[t for t,_ in p['toks'] if t<EOT]; o=p['s']/16000

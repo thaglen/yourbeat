@@ -56,7 +56,7 @@ jobs:
           case "${{ matrix.what }}" in
             app) H=https://huggingface.co/redbaty/ytm-lyrics-aligner/resolve/main
                  curl -sSL -o models/ctc.onnx $H/aligner-int8.onnx; curl -sSL -o models/ctc-vocab.json $H/vocab.json
-                 python $B/big.py ctc mix stem b100 vox; python $B/exp.py base; python $B/exp.py r100; python $B/big.py app;;
+                 python $B/big.py ctc mix stem b100 vox; python $B/exp.py base; python $B/exp.py r100; python $B/timing.py; python $B/big.py app;;
             qwen) $TORCH; pip install -q qwen-asr; python $B/big.py Qwen/Qwen3-ASR-1.7B stem b30 vox;;
             cohere) $TORCH; pip install -q "transformers[audio]>=5.27.0"; python $B/big.py CohereLabs/cohere-transcribe-2.0-nano stem b100; python $B/big.py CohereLabs/cohere-transcribe-2.0 stem b100;;
           esac
