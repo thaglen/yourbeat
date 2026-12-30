@@ -6,9 +6,9 @@ import SwiftUI
 /// Drums and guitar, on made-up parts where the right answer is known.
 final class ScoreTests: XCTestCase {
     /// The same "random" numbers every time.
-    private struct Rng { var s: UInt32 = 1; mutating func next() -> Double { s = s &* 1_664_525 &+ 1_013_904_223; return Double(s) / 4_294_967_296 } }
+    struct Rng { var s: UInt32 = 1; mutating func next() -> Double { s = s &* 1_664_525 &+ 1_013_904_223; return Double(s) / 4_294_967_296 } }
 
-    private func hit(_ x: inout [Float], _ t: Double, _ d: Drum, _ rng: inout Rng) {
+    func hit(_ x: inout [Float], _ t: Double, _ d: Drum, _ rng: inout Rng) {
         let o = Int(t * kSampleRate), count = Int(kSampleRate * (d == .crash || d == .openHat ? 1.2 : 0.35))
         var ph = 0.0, ph2 = 0.0, body = 0.0, hp = 0.0, p = 0.0
         for i in 0..<count where o + i < x.count {
@@ -33,7 +33,7 @@ final class ScoreTests: XCTestCase {
     }
 
     /// Rock beat with an open hi-hat, a crash every 4 bars and a tom fill before it. Hits on sixteenths from `start`.
-    private func groove(bpm: Double, bars: Int, start: Double) -> (audio: [Float], hits: [(q: Int, t: Double, drum: Drum)]) {
+    func groove(bpm: Double, bars: Int, start: Double) -> (audio: [Float], hits: [(q: Int, t: Double, drum: Drum)]) {
         let six = 60 / bpm / 4
         var rng = Rng()
         var x = [Float](repeating: 0, count: Int((start + Double(bars * 16) * six + 1) * kSampleRate))

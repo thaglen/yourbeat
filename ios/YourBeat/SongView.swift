@@ -46,9 +46,9 @@ struct SongView: View {
                             GameCard(song: song, player: player) { r in
                                 update { s in
                                     var b = s.bestScores ?? [:]
-                                    if r.score > (b[r.stem.name] ?? -1) { b[r.stem.name] = r.score }
+                                    if r.score > (b[r.label] ?? -1) { b[r.label] = r.score }
                                     s.bestScores = b
-                                    s.takes = (s.takes ?? []) + [GameTake(date: Date(), stem: r.stem.name, score: r.score, timing: r.timing, notes: r.notes, streak: r.longestStreak)]
+                                    s.takes = (s.takes ?? []) + [GameTake(date: Date(), stem: r.label, score: r.score, timing: r.timing, notes: r.notes, streak: r.longestStreak)]
                                 }
                             } onPractice: { a, b in
                                 update { $0.state.loopA = a; $0.state.loopB = b; $0.state.loopOn = true }
@@ -121,7 +121,7 @@ struct SongView: View {
         song = s
         loadTracks(s, at: 0)
         if s.bpm == nil { detectTempo() }  // songs imported before automatic tempo detection
-        if DemoSeed.enabled && (DemoSeed.karaoke || DemoSeed.beat || DemoSeed.score != nil) {
+        if DemoSeed.enabled && (DemoSeed.karaoke || DemoSeed.beat || DemoSeed.hero || DemoSeed.score != nil) {
             player.seek(to: Int64((DemoSeed.karaoke ? 4.4 : 8.3) * kSampleRate))
             stage = DemoSeed.karaoke ? .karaoke : DemoSeed.beat ? .beat : StageMode(rawValue: DemoSeed.score?.rawValue ?? "")
         }

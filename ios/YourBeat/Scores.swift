@@ -37,14 +37,14 @@ struct ScoresView: View {
     private struct Row: Identifiable { let id: String; let song: Song; let stem: String; let best: Int; let takes: Int; let streak: Int; let combo: Int }
 
     private var allTakes: [(Song, GameTake)] {
-        library.songs.flatMap { s in (s.takes ?? []).map { (s, $0) } }.filter { stem == "All" || $0.1.stem == stem }
+        library.songs.flatMap { s in (s.takes ?? []).map { (s, $0) } }.filter { stem == "All" || $0.1.stem.hasPrefix(stem) }
     }
 
     private var rows: [Row] {
         var out: [Row] = []
         for s in library.songs {
             let byStem = Dictionary(grouping: s.takes ?? [], by: \.stem)
-            for (st, ts) in byStem where stem == "All" || st == stem {
+            for (st, ts) in byStem where stem == "All" || st.hasPrefix(stem) {
                 out.append(Row(id: s.id + st, song: s, stem: st, best: ts.map(\.score).max() ?? 0, takes: ts.count, streak: Scores.streak(ts), combo: ts.compactMap(\.streak).max() ?? 0))
             }
         }

@@ -50,6 +50,7 @@ struct ScoreGrid: Codable, Equatable {
     /// Forgets every written part of a song (its stems changed).
     static func clear(_ songId: String) {
         try? FileManager.default.removeItem(at: url(songId))
+        try? FileManager.default.removeItem(at: DrumChart.url(songId))
         for p in ScorePart.allCases { try? FileManager.default.removeItem(at: ScoreChart.url(songId, p)) }
     }
 }

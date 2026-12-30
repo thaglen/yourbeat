@@ -7,7 +7,8 @@ import SwiftUI
 // You pick an instrument. YourBeat mutes that part and listens through the mic while you play it.
 // Afterwards it compares what the mic heard with the separated stem for that instrument:
 //  - timing: note and hit onsets in your playing against onsets in the stem;
-//  - notes (pitched instruments): the pitch classes you played (chroma) against the stem's.
+//  - notes (pitched instruments): the pitch classes you played (chroma) against the stem's;
+//  - drums: which drum you hit (see DrumHero.swift, which also has the falling-notes screen).
 // Onsets that only match the backing track (mic bleed from the speaker) are ignored.
 
 struct GameError: LocalizedError {
@@ -23,11 +24,12 @@ struct PartScore: Identifiable, Hashable {
     var from: Int64          // song frames
     var to: Int64
     var timing: Double       // 0...1
-    var notes: Double?       // 0...1, nil for drums or when too little was heard
+    var notes: Double?       // 0...1, nil when too little was heard; for drums, how often it was the right drum
     var hits: Int
     var expected: Int
     var streak: Int          // longest run of hits in a row inside this part
-    var overall: Double { notes.map { 0.6 * timing + 0.4 * $0 } ?? timing }
+    var isDrums = false
+    var overall: Double { isDrums ? timing * (0.6 + 0.4 * (notes ?? 0)) : notes.map { 0.6 * timing + 0.4 * $0 } ?? timing }
 }
 
 struct GameResult: Identifiable {
@@ -35,7 +37,7 @@ struct GameResult: Identifiable {
     let stem: Stem
     let score: Int
     let timing: Int
-    let notes: Int?          // nil for drums
+    let notes: Int?          // for drums, how often it was the right drum
     let hits: Int
     let expected: Int
     let extras: Int
@@ -51,6 +53,11 @@ struct GameResult: Identifiable {
     var onTime = 0
     var late = 0             // hits more than 25 ms late
     var parts: [PartScore] = []
+    /// What the score is kept under: the instrument, or an easier level of it.
+    var label: String { get { levelName ?? stem.name } set { levelName = newValue } }
+    var levelName: String?
+    /// Drums only: how you did on each kind of drum.
+    var drums: [DrumScore] = []
     // filled in after scoring: new records and a line about the take
     var records: [GameRecord] = []
     var quip = ""
@@ -77,13 +84,20 @@ final class MicCapture {
 
     var level: Float { lock.lock(); defer { lock.unlock() }; return levelValue }
 
+    /// The last few seconds, and the host time they end at.
+    func recent(_ seconds: Double) -> (samples: [Float], end: Double)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let firstHost, !samples.isEmpty else { return nil }
+        return (Array(samples.suffix(Int(seconds * sampleRate))), firstHost + Double(samples.count) / sampleRate)
+    }
+
     func start() throws {
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
         guard fmt.channelCount > 0, fmt.sampleRate > 0 else { throw GameError.msg("No microphone is available") }
         sampleRate = fmt.sampleRate
         samples.reserveCapacity(Int(sampleRate * 60))
-        input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] buf, time in
+        input.installTap(onBus: 0, bufferSize: 2048, format: fmt) { [weak self] buf, time in
             guard let self, let ch = buf.floatChannelData?[0] else { return }
             let n = Int(buf.frameLength)
             var peak: Float = 0
@@ -110,11 +124,13 @@ final class MicCapture {
 
 @MainActor
 final class GameController: ObservableObject {
-    enum State: Equatable { case idle, listening, scoring }
+    enum State: Equatable { case idle, preparing, listening, scoring }
     @Published var state = State.idle
     @Published var level: Float = 0
     @Published var result: GameResult?
     @Published var problem: String?
+    /// Drums only: the notes hit and missed so far.
+    @Published private(set) var judge: DrumJudge?
 
     private var mic: MicCapture?
     private var timer: Timer?
@@ -127,19 +143,31 @@ final class GameController: ObservableObject {
     private var bestScore: Int?
     private var startedAt = 0.0
     private weak var player: PlayerEngine?
+    private var drums: (chart: DrumChart, level: HeroLevel)?
+    private var live: LiveDrums?
+    private var liveBusy = false
 
-    func start(stem: Stem, song: Song, allTakes: [GameTake], player: PlayerEngine, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) async {
+    func start(stem: Stem, song: Song, allTakes: [GameTake], player: PlayerEngine, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?,
+               level: HeroLevel = .full) async {
         guard state == .idle else { return }
         problem = nil
+        judge = nil; live = nil; drums = nil
+        state = .preparing
+        defer { if state == .preparing { state = .idle } }
         let ok = await AVAudioApplication.requestRecordPermission()
         guard ok else { problem = "Allow microphone access in Settings › YourBeat to use game mode."; return }
+        if stem == .drums {
+            let id = song.id, length = song.length
+            do { drums = (try await Task.detached(priority: .userInitiated) { try DrumChart.find(id, length: length) }.value, level) }
+            catch { problem = "YourBeat couldn't read the drum part: \(error.localizedDescription)"; return }
+        }
         self.stem = stem
         self.player = player
         songId = song.id
         markers = song.markers
         songTakes = song.takes ?? []
         self.allTakes = allTakes
-        bestScore = song.bestScores?[stem.name]
+        bestScore = song.bestScores?[stem == .drums ? level.scoreName : stem.name]
         player.pause()
         PlayerEngine.gameListening = true
         PlayerEngine.activateSession()
@@ -159,19 +187,67 @@ final class GameController: ObservableObject {
         startedAt = PlayerEngine.nowSec
         state = .listening
         player.play(countIn: countIn)
+        if let drums {
+            var j = DrumJudge(moments: drums.chart.moments(drums.level), from: player.currentFrame)
+            j.rate = player.rate
+            judge = j
+            live = LiveDrums()
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let mic = self.mic else { return }
                 self.level = mic.level
+                self.listenLive(mic)
                 // the round ends when playback stops (end of song, or pause)
                 if self.state == .listening, !(self.player?.isPlaying ?? false), PlayerEngine.nowSec - self.startedAt > 1 { self.finish() }
             }
         }
     }
 
+    /// A take in progress, for screenshots.
+    func showDemo(_ notes: [DrumMoment], at frame: Int64) {
+        let from = max(0, frame - Int64(6 * kSampleRate))
+        var j = DrumJudge(moments: notes, from: from)
+        for m in notes where m.frame >= from && m.frame <= frame {
+            j.advance(to: m.frame)
+            for g in m.groups { j.hear(g, at: m.frame + 700) }
+        }
+        j.advance(to: frame)
+        judge = j
+    }
+
+    /// Finds your newest drum hits and marks the notes they belong to.
+    private func listenLive(_ mic: MicCapture) {
+        guard let live, let player, player.isPlaying, !player.countingIn, state == .listening else { return }
+        judge?.advance(to: player.currentFrame)
+        guard !liveBusy, let sound = mic.recent(4) else { return }
+        liveBusy = true
+        let micRate = mic.sampleRate
+        Task.detached(priority: .userInitiated) {
+            let found = live.hits(in: sound.samples, rate: micRate, end: sound.end)
+            await MainActor.run {
+                self.liveBusy = false
+                guard self.state == .listening, self.live === live, player.isPlaying else { return }
+                let now = PlayerEngine.nowSec, at = player.currentFrame, latency = self.latency
+                for h in found {
+                    let f = at - Int64((now - h.host + latency) * kSampleRate * player.rate)
+                    if let lp = player.loopRange, at >= lp.a, f < lp.a { continue }  // from before the loop started over
+                    self.judge?.hear(h.group, at: f)
+                }
+            }
+        }
+    }
+
+    /// How long after the song is scheduled your playing along with it reaches the mic.
+    private var latency: Double {
+        AVAudioSession.sharedInstance().inputLatency + AVAudioSession.sharedInstance().outputLatency
+            + Double(UserDefaults.standard.integer(forKey: "gameOffsetMs")) / 1000
+    }
+
     func finish() {
         guard state == .listening, let mic else { return }
         timer?.invalidate(); timer = nil
+        let latency = self.latency
         let endSec = PlayerEngine.nowSec
         player?.pause()
         player?.rewindIfNearEnd()
@@ -182,12 +258,17 @@ final class GameController: ObservableObject {
         player?.setGains(savedGains)
         state = .scoring
         let timeline = player?.timeline.filter { $0.hostSec >= startedAt - 0.5 } ?? []
-        let latency = AVAudioSession.sharedInstance().inputLatency + AVAudioSession.sharedInstance().outputLatency
-            + Double(UserDefaults.standard.integer(forKey: "gameOffsetMs")) / 1000
+        let drums = self.drums
         let stem = self.stem, id = songId, semis = (player?.semitones ?? 0), markers = self.markers
         Task.detached(priority: .userInitiated) {
-            let r = GameScorer.score(stem: stem, songId: id, mic: rec.samples, micRate: rec.rate, micFirstHost: rec.firstHost,
+            let r: Result<GameResult, Error>
+            if let drums {
+                r = DrumScorer.score(songId: id, chart: drums.chart, level: drums.level, mic: rec.samples, micRate: rec.rate,
+                                     micFirstHost: rec.firstHost, endHost: endSec, timeline: timeline, latency: latency, markers: markers)
+            } else {
+                r = GameScorer.score(stem: stem, songId: id, mic: rec.samples, micRate: rec.rate, micFirstHost: rec.firstHost,
                                      endHost: endSec, timeline: timeline, latency: latency, semitones: semis, markers: markers)
+            }
             await MainActor.run {
                 self.state = .idle
                 switch r {
@@ -219,14 +300,9 @@ enum GameScorer {
     /// A stretch of the song that played without a jump: song frames [from, to) started at mic time `micStart`.
     struct Piece { let from: Int64; let to: Int64; let micStart: Double; let rate: Double }
 
-    static func score(stem: Stem, songId: String, mic: [Float], micRate: Double, micFirstHost: Double?, endHost: Double,
-                      timeline: [PlayerEngine.PlaySegment], latency: Double, semitones: Int,
-                      markers: [Marker] = []) -> Result<GameResult, Error> {
-        guard let first = micFirstHost, mic.count > Int(micRate * 2) else {
-            return .failure(GameError.msg("The take was too short to score. Play for at least a few seconds."))
-        }
-        let micEnd = first + Double(mic.count) / micRate
-        // 1. which song frames played when, in mic seconds (your playing reaches the mic `latency` after the song is scheduled)
+    /// Which song frames played when, in mic seconds (your playing reaches the mic `latency` after the song is scheduled).
+    static func pieces(songId: String, first: Double, micEnd: Double, endHost: Double, timeline: [PlayerEngine.PlaySegment],
+                       latency: Double) -> [Piece] {
         var pieces: [Piece] = []
         for (k, seg) in timeline.enumerated() where !seg.stopped {
             let segEnd = min(k + 1 < timeline.count ? timeline[k + 1].hostSec : endHost, micEnd + latency)
@@ -245,7 +321,17 @@ enum GameScorer {
                 from = lp.a
             }
         }
-        pieces = pieces.filter { $0.to - $0.from > Int64(kSampleRate / 2) }
+        return pieces.filter { $0.to - $0.from > Int64(kSampleRate / 2) }
+    }
+
+    static func score(stem: Stem, songId: String, mic: [Float], micRate: Double, micFirstHost: Double?, endHost: Double,
+                      timeline: [PlayerEngine.PlaySegment], latency: Double, semitones: Int,
+                      markers: [Marker] = []) -> Result<GameResult, Error> {
+        guard let first = micFirstHost, mic.count > Int(micRate * 2) else {
+            return .failure(GameError.msg("The take was too short to score. Play for at least a few seconds."))
+        }
+        let pieces = Self.pieces(songId: songId, first: first, micEnd: first + Double(mic.count) / micRate, endHost: endHost,
+                            timeline: timeline, latency: latency)
         guard !pieces.isEmpty, let lo = pieces.map(\.from).min(), let hi = pieces.map(\.to).max() else {
             return .failure(GameError.msg("Nothing played during the take."))
         }
@@ -554,6 +640,7 @@ struct GameCard: View {
     @StateObject private var game = GameController()
     @AppStorage("gameStem") private var stemRaw = Stem.guitar.rawValue
     @AppStorage("gameOffsetMs") private var offsetMs = 0
+    @State private var hero = false
     var onResult: (GameResult) -> Void
     /// Loop a part of the song to practise it: (from, to) in song frames.
     var onPractice: (Int64, Int64) -> Void = { _, _ in }
@@ -562,7 +649,7 @@ struct GameCard: View {
 
     var body: some View {
         Card(title: "Game mode") {
-            Text("Play your part along with the song. YourBeat mutes it, listens through the mic and scores your timing\(stem == .drums ? "" : " and notes").")
+            Text("Play your part along with the song. YourBeat mutes it, listens through the mic and scores your timing and \(stem == .drums ? "which drums you hit" : "notes").")
                 .font(.footnote).foregroundStyle(.secondary)
             Picker("Instrument", selection: $stemRaw) {
                 ForEach([Stem.guitar, .drums, .bass, .vocals, .piano]) { Text($0.name).tag($0.rawValue) }
@@ -577,16 +664,26 @@ struct GameCard: View {
             }
             switch game.state {
             case .idle:
+                if stem == .drums {
+                    Button { hero = true } label: {
+                        Label("Open Drum Hero", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    Text("Notes for each drum fall towards a line and show you what to hit, and when.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button {
                     let c = song.state.countIn > 0 ? (beats: song.state.countIn, bpm: song.bpm ?? 100, beatsPerBar: song.beatsPerBar) : nil
                     let all = library.songs.flatMap { $0.takes ?? [] }
                     Task { await game.start(stem: stem, song: song, allTakes: all, player: player, countIn: c) }
                 } label: {
-                    Label("Start a take", systemImage: "gamecontroller.fill").frame(maxWidth: .infinity)
+                    Label(stem == .drums ? "Start a take without the notes" : "Start a take", systemImage: "gamecontroller.fill").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .modifier(TakeButtonStyle(prominent: stem != .drums))
                 Text("Starts from the current position, with the A-B loop if it's on. Pause or reach the end to get your score. For the fairest score, use wired headphones so the mic mostly hears you.")
                     .font(.caption).foregroundStyle(.secondary)
+            case .preparing:
+                HStack { ProgressView(); Text("Getting ready…") }
             case .listening:
                 HStack {
                     Image(systemName: "mic.fill").foregroundStyle(.red)
@@ -606,14 +703,27 @@ struct GameCard: View {
             }
             if let p = game.problem { Text(p).font(.footnote).foregroundStyle(.red) }
         }
-        .sheet(item: $game.result) { r in
+        // while Drum Hero is open, it shows the result itself
+        .sheet(item: Binding(get: { hero ? nil : game.result }, set: { if !hero { game.result = $0 } })) { r in
             GameResultView(result: r, offsetMs: $offsetMs) { a, b in
                 onPractice(a, b)
             }
             .onDisappear { onResult(r) }
         }
-        .onDisappear { if game.state == .listening { game.finish() } }
+        .fullScreenCover(isPresented: $hero) {
+            DrumHeroView(song: song, player: player, game: game, allTakes: library.songs.flatMap { $0.takes ?? [] }, offsetMs: $offsetMs,
+                         onResult: onResult, onPractice: onPractice)
+        }
+        .onDisappear { if game.state == .listening, !hero { game.finish() } }
+        .onAppear { if DemoSeed.hero { hero = true } }
         .onAppear { if let r = DemoSeed.result, game.result == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { game.result = r } } }
+    }
+}
+
+private struct TakeButtonStyle: ViewModifier {
+    let prominent: Bool
+    func body(content: Content) -> some View {
+        if prominent { content.buttonStyle(.borderedProminent).controlSize(.large) } else { content.buttonStyle(.bordered) }
     }
 }
 
@@ -642,11 +752,12 @@ struct GameResultView: View {
                     if !result.records.isEmpty { records }
                     HStack(spacing: 10) {
                         stat("Timing", "\(result.timing)")
-                        if let n = result.notes { stat("Notes", "\(n)") }
+                        if let n = result.notes { stat(notesName, "\(n)") }
                         stat("Hits", "\(result.hits)/\(result.expected)")
                         stat("In a row", "\(result.longestStreak)", icon: "flame.fill")
                     }
                     accuracy
+                    if !result.drums.isEmpty { drumsPanel }
                     feel
                     if !result.parts.isEmpty { partsPanel }
                     VStack(alignment: .leading, spacing: 6) {
@@ -659,7 +770,7 @@ struct GameResultView: View {
                 .padding()
             }
             .overlay { if confetti && celebrating { ConfettiView() } }
-            .navigationTitle("\(result.stem.name) score")
+            .navigationTitle("\(result.label) score")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { confetti = true }
@@ -719,6 +830,34 @@ struct GameResultView: View {
         .panel()
     }
 
+    private var notesName: String { result.stem == .drums ? "Right drum" : "Notes" }
+
+    /// How many of the notes for each drum you hit.
+    private var drumsPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("DRUM BY DRUM").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(result.drums, id: \.self) { d in
+                HStack(spacing: 8) {
+                    Text(d.group.name).font(.subheadline).frame(width: 150, alignment: .leading)
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.well)
+                            Capsule().fill(meterColor(Double(d.hits) / Double(max(1, d.expected))))
+                                .frame(width: max(4, g.size.width * CGFloat(d.hits) / CGFloat(max(1, d.expected))))
+                        }
+                    }
+                    .frame(height: 9)
+                    Text("\(d.hits)/\(d.expected)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
+                }
+            }
+            if result.drums.contains(where: { $0.group == .tom }) {
+                Text("Toms are the hardest to tell apart, both in the song and through the mic, so any drum with a skin counts for them.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .panel()
+    }
+
     /// Early, on time and late, with the average offset.
     private var feel: some View {
         let total = max(1, result.early + result.onTime + result.late)
@@ -764,7 +903,7 @@ struct GameResultView: View {
                         Text("\(Int((p.overall * 100).rounded()))%").font(.headline.monospacedDigit()).foregroundStyle(meterColor(p.overall))
                     }
                     meter(p.timing, label: "Timing")
-                    if let n = p.notes { meter(n, label: "Notes") }
+                    if let n = p.notes { meter(n, label: result.stem == .drums ? "Drum" : "Notes") }
                     HStack {
                         Text("\(p.hits)/\(p.expected) hits · \(p.streak) in a row · \(formatTime(Double(p.from) / kSampleRate))–\(formatTime(Double(p.to) / kSampleRate))")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)

@@ -16,14 +16,15 @@ enum DrumTranscriber {
     private static let edges: [Double] = (0...bands).map { 35 * pow(16000 / 35, Double($0) / Double(bands)) }
     private static let mid: [Double] = (0..<bands).map { (edges[$0] * edges[$0 + 1]).squareRoot() }
 
-    static func hits(_ x: [Float]) -> [DrumHit] {
+    /// `faintTicks`: how loud a hi-hat has to be next to the others, from the least to the most strict.
+    static func hits(_ x: [Float], faintTicks: (Double, Double) = (0.1, 0.25)) -> [DrumHit] {
         let n = x.count / hop
         guard n > 100, let loud = x.max(), loud > 0.001 else { return [] }
         let V = spectrum(x, frames: n)
         let H = separate(V, frames: n)
         let kicks = peaks(H, n, layer: 0, from: 0, to: 5, split: (0.2, 0.5))
         let snares = peaks(H, n, layer: 1, from: 2, to: 6, split: (0.22, 0.5))
-        let ticks = peaks(H, n, layer: 2, from: 0, to: 2, split: (0.1, 0.25))
+        let ticks = peaks(H, n, layer: 2, from: 0, to: 2, split: faintTicks)
 
         func power(_ f: Int, _ lo: Double, _ hi: Double) -> Double {
             var s = 0.0

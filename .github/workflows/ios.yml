@@ -144,7 +144,7 @@ jobs:
         if: always()
         working-directory: ios
         run: |
-          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|demo song|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|drum hero|demo song|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
       - name: Why it crashed
         if: failure()
         run: |
@@ -224,7 +224,7 @@ jobs:
             # The first song opened on a fresh simulator can stay black for 25 s or more, so open it once before the real shot.
             snap "$1" warmup.png 60 -YBDemo -YBOpenFirst; rm -f shots/warmup.png
             snap "$1" "$2"2-song.png 45 -YBDemo -YBOpenFirst
-            for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result Bass:7-bass Guitar:8-guitar Drums:9-drums; do
+            for v in Karaoke:4-karaoke Beat:5-beat Result:6-game-result Bass:7-bass Guitar:8-guitar Drums:9-drums Hero:10-drum-hero; do
               snap "$1" "$2${v##*:}.png" 30 -YBDemo -YBOpenFirst "-YB${v%%:*}"
             done
             xcrun simctl ui "$1" appearance light
