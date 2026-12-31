@@ -92,8 +92,10 @@ jobs:
           # the real stem split and the lyrics model take most of the time, so they run beside the rest
           - part: models
             only: -only-testing:YourBeatTests/SeparatorTests -only-testing:YourBeatTests/WhisperTests
+          - part: larger lyrics model
+            only: -only-testing:YourBeatTests/CohereTests
           - part: everything else
-            only: -skip-testing:YourBeatTests/SeparatorTests -skip-testing:YourBeatTests/WhisperTests
+            only: -skip-testing:YourBeatTests/SeparatorTests -skip-testing:YourBeatTests/WhisperTests -skip-testing:YourBeatTests/CohereTests
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
@@ -144,7 +146,7 @@ jobs:
         if: always()
         working-directory: ios
         run: |
-          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|demo song|tempo from|tempo test|whisper |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+          grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|demo song|tempo from|tempo test|whisper |cohere |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
       - name: Why it crashed
         if: failure()
         run: |

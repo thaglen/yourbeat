@@ -57,7 +57,7 @@ Then delete the `.p8` from Downloads. GitHub holds the only copy you need, and a
 
 ## Things App Review may notice
 - Game Center is not in the app yet. Add it once the developer account exists, and don't mention leaderboards with other players in the listing until it ships.
-- Two models download on first use from this repository's releases: the separation model (about 250 MB, `models-v1`) and, only if the user writes lyrics with Whisper, the lyrics model (about 900 MB, `whisper-v1`). They are data, not code, so that's allowed; say in the review notes that they need Wi-Fi.
+- Models download on first use from this repository's releases: the separation model (about 250 MB, `models-v1`) and, only if the user writes lyrics with Whisper, the lyrics model (about 900 MB, `whisper-v1`), or the larger one if they choose Cohere in Settings (about 1.4 GB, `cohere-v1`, Cohere Transcribe 2.0, Apache 2.0). They are data, not code, so that's allowed; say in the review notes that they need Wi-Fi.
 - **Before the public release: replace or license the separation model.** The Demucs code is MIT, but its author says the trained weights are not covered by it and are "provided only for scientific purposes" (facebookresearch/demucs issue 327).
 - **Background audio** (`UIBackgroundModes: audio`) is used for playback. Reviewers check that audio keeps playing when the app is in the background.
 

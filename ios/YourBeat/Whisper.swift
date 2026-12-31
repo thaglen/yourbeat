@@ -154,7 +154,7 @@ enum Whisper {
         }
     }
     /// Seconds of singing in a stretch.
-    private static func singing(_ x: [Float], _ from: Int, _ to: Int, level: Float) -> Float {
+    static func singing(_ x: [Float], _ from: Int, _ to: Int, level: Float) -> Float {
         Float(loudness(x, from, to).filter { $0 > level }.count) * 0.05
     }
     /// The quietest moment near the middle of a stretch.
@@ -175,6 +175,11 @@ enum Whisper {
             if (text.count - n + k..<text.count).allSatisfy({ text[$0] == text[$0 - k] }) { return true }
         }
         return false
+    }
+
+    static func repetitive(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count > 40, let z = try? (Data(bytes) as NSData).compressed(using: .zlib) else { return false }
+        return Double(bytes.count) / Double(z.length + 6) > 2.6
     }
 
     /// A stuck reading keeps the first few copies of what it repeats.
@@ -562,9 +567,7 @@ enum Whisper {
 
         /// Text that compresses this well says the same thing over and over (Whisper's own check, zlib ratio).
         func repetitive(_ toks: [Token]) -> Bool {
-            let bytes = toks.filter { $0.id < cfg.eot && $0.id < vocab.count }.flatMap { vocab[$0.id] }
-            guard bytes.count > 40, let z = try? (Data(bytes) as NSData).compressed(using: .zlib) else { return false }
-            return Double(bytes.count) / Double(z.length + 6) > 2.6
+            Whisper.repetitive(toks.filter { $0.id < cfg.eot && $0.id < vocab.count }.flatMap { vocab[$0.id] })
         }
 
         func wordCount(_ toks: [Token]) -> Int { words(toks.filter { $0.id < cfg.eot }).count }
@@ -696,28 +699,34 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
     }
 }
 
-/// Settings › Lyrics: which recogniser writes lyrics, and the downloaded model.
+/// Settings › Lyrics: which recogniser writes lyrics, and the downloaded models.
 struct LyricsEngineSection: View {
     @AppStorage("lyricsEngine") private var engine = "whisper"
-    @State private var size = Whisper.bytesOnDisk
-    @State private var confirmDelete = false
+    @State private var sizes = LyricsModel.allCases.map(\.bytesOnDisk)
+    @State private var deleting: LyricsModel?
 
     var body: some View {
         Section {
             Picker("Write lyrics with", selection: $engine) {
-                Text("Whisper (more accurate)").tag("whisper")
+                Text("Whisper (standard)").tag("whisper")
+                Text("Cohere (most accurate)").tag("cohere")
                 Text("Apple speech (no download)").tag("apple")
             }
-            if size > 0 {
-                Button("Delete the lyrics model (\(StorageInfo.format(size)))", role: .destructive) { confirmDelete = true }
+            ForEach(Array(zip(LyricsModel.allCases, sizes)), id: \.0) { m, size in
+                if size > 0 {
+                    Button("Delete \(m.name) (\(StorageInfo.format(size)))", role: .destructive) { deleting = m }
+                }
             }
         } header: { Text("Lyrics") } footer: {
-            Text("Whisper is OpenAI's speech model, run on this iPhone. It's a one-time download of about \(Whisper.approxMB) MB and takes a minute or two per song. Apple's built-in recognition needs no download but gets more sung words wrong. Neither sends your music anywhere.")
+            Text("Whisper and Cohere are speech models that run on this iPhone, and each is a one-time download. Whisper is about \(LyricsModel.whisper.size). Cohere is about \(LyricsModel.cohere.size) and gets about a third fewer words wrong, most of all with screamed or buried vocals. It also times pasted lyrics better. Apple's built-in recognition needs no download but gets the most words wrong. None of them sends your music anywhere.")
         }
-        .onAppear { size = Whisper.bytesOnDisk }
-        .confirmationDialog("Delete the lyrics model?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { Whisper.delete(); size = Whisper.bytesOnDisk }
+        .onAppear(perform: measure)
+        .confirmationDialog("Delete \(deleting?.name ?? "the lyrics model")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { m in
+            Button("Delete", role: .destructive) { m.delete(); measure() }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Lyrics you already have stay. Writing new lyrics with Whisper downloads it again.") }
+        } message: { m in Text("Lyrics you already have stay. Using \(m.name) again downloads it again.") }
     }
+
+    private func measure() { sizes = LyricsModel.allCases.map(\.bytesOnDisk) }
 }
