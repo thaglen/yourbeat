@@ -39,7 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         group: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-        what: [cohere]   # any of app, qwen, cohere; the rest of the last round is in run 52859268487
+        what: [cohere]   # any of app, qwen, cohere; the rest of the last round is in run 52859268487, full-size Cohere in 52867200610
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -58,5 +58,5 @@ jobs:
                  curl -sSL -o models/ctc.onnx $H/aligner-int8.onnx; curl -sSL -o models/ctc-vocab.json $H/vocab.json
                  python $B/big.py ctc mix stem b100 vox; python $B/exp.py base; python $B/exp.py r100; python $B/timing.py; python $B/big.py app;;
             qwen) $TORCH; pip install -q qwen-asr; python $B/big.py Qwen/Qwen3-ASR-1.7B stem b30 vox;;
-            cohere) $TORCH; pip install -q "transformers[audio]>=5.27.0"; python $B/big.py CohereLabs/cohere-transcribe-2.0-nano stem b100; python $B/big.py CohereLabs/cohere-transcribe-2.0 stem b100;;
+            cohere) $TORCH; pip install -q "transformers[audio]>=5.27.0"; python $B/big.py CohereLabs/cohere-transcribe-2.0@4 b100; python $B/big.py CohereLabs/cohere-transcribe-2.0@8 b100;;
           esac

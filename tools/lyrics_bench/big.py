@@ -1,6 +1,6 @@
 """Other models on the same pieces the app uses. big.py MODEL SOURCES...   sources: stem mix b30 b100 vox"""
 import os,sys,json,time,soundfile as sf; from exp import *
-model=sys.argv[1]; names=[l.strip() for l in open('names.txt') if l.strip()]; short=model.split('/')[-1]
+model,_,BITS=sys.argv[1].partition('@'); names=[l.strip() for l in open('names.txt') if l.strip()]; short=sys.argv[1].split('/')[-1]
 def source(n,k):
     a=np.load(f'stem/{n}.lite.npy')
     if k=='vox':
@@ -39,6 +39,12 @@ if model.startswith('Qwen'):
 elif 'cohere' in model:
     from transformers import AutoModelForSpeechSeq2Seq,AutoProcessor
     pr=AutoProcessor.from_pretrained(model); m=AutoModelForSpeechSeq2Seq.from_pretrained(model,dtype=torch.float32)
+    if BITS:   # MODEL@4: weights rounded as a phone download would store them (blocks of 32 values share a scale)
+        q=2**(int(BITS)-1)-1; done=0
+        for x in m.modules():
+            if isinstance(x,torch.nn.Linear) and x.weight.shape[1]%32==0:
+                w=x.weight.data; b=w.reshape(-1,32); c=b.abs().amax(1,keepdim=True).clamp(min=1e-9)/q; x.weight.data=((b/c).round()*c).reshape(w.shape); done+=w.numel()
+        print('rounded',done//10**6,'M of',sum(p.numel() for p in m.parameters())//10**6,'M weights to',BITS,'bits')
     def tr(x):
         i=pr.apply_transcription_request(x,language='en').to('cpu',dtype=torch.float32); o=m.generate(**i,max_new_tokens=400)
         return pr.decode(o,skip_special_tokens=True,audio_chunk_index=i['audio_chunk_index'])[0]
