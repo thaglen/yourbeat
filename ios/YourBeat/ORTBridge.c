@@ -43,12 +43,14 @@ YBSession *yb_session_create(const char *path, int threads, int use_coreml, int 
     TRY(api()->SetIntraOpNumThreads(opts, threads));
     // low_memory 2: no graph optimization. While loading, it folds constants into large new tensors, which is what
     // took the 7.8 s separation model past iOS's limit. The output is the same without it, and each part a little slower.
-    TRY(api()->SetSessionGraphOptimizationLevel(opts, low_memory >= 2 ? ORT_DISABLE_ALL : ORT_ENABLE_ALL));
+    TRY(api()->SetSessionGraphOptimizationLevel(opts, low_memory == 2 ? ORT_DISABLE_ALL : ORT_ENABLE_ALL));
     if (low_memory) {
         // iOS kills apps that pass a per-app memory limit (about 3.5 GB on an iPhone 17 Pro Max, less on others).
         TRY(api()->DisableCpuMemArena(opts));       // give freed tensors back instead of keeping a growing arena
         TRY(api()->DisableMemPattern(opts));        // don't pre-plan one big block for every intermediate tensor
-        TRY(api()->AddSessionConfigEntry(opts, "session.disable_prepacking", "1"));  // no second, pre-packed copy of the weights
+        // no second, pre-packed copy of the weights. low_memory 3 keeps it: a model with 4-bit weights would unpack them
+        // again for every single run without it, which is many times slower
+        if (low_memory != 3) TRY(api()->AddSessionConfigEntry(opts, "session.disable_prepacking", "1"));
     }
     if (use_coreml) {
         OrtStatus *st = OrtSessionOptionsAppendExecutionProvider_CoreML(opts, 0);

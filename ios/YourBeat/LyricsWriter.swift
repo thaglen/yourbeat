@@ -5,7 +5,8 @@ import Speech
 /// Nothing leaves the iPhone: the song, the vocals and the words all stay on the device.
 /// Sung words are harder to recognise than speech, so the result is a draft to fix up.
 enum LyricsWriter {
-    struct Line { var text: String; var start: Double }
+    /// `words` has the start of every word (as split at spaces), in seconds.
+    struct Line { var text: String; var start: Double; var words: [Double] = [] }
 
     struct Failure: LocalizedError {
         let text: String
@@ -23,28 +24,22 @@ enum LyricsWriter {
 
     /// Turns the vocal stem into lyric lines with start times (seconds).
     static func write(songId: String, progress: @escaping @Sendable (Stage) -> Void = { _ in }) async throws -> [Line] {
-        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("vocals-\(songId).caf")
+        let wav = try vocalsFile(songId)
         defer { try? FileManager.default.removeItem(at: wav) }
-        let ready: Bool
-        do { ready = try prepareVocals(from: Paths.stem(songId, Stem.vocals.rawValue), to: wav) }
-        catch { throw Failure(text: "Couldn't prepare the vocals (\(describe(error))).") }
-        guard ready else { throw Failure(text: "This song has almost no vocals, so there are no lyrics to write.") }
         var words: [Word] = []
         do {
-            if Whisper.enabled {
-                if !Whisper.ready {
-                    do { try await Whisper.download { progress(.downloading($0)) } }
-                    catch { throw Failure(text: "Couldn't download the lyrics model (\(describe(error))). Check your connection and try again.") }
-                }
-                let audio = try readMono16k(wav)
+            if let model = LyricsModel.writer {
+                try await getModel(model, progress)
+                let vocals = try readMono16k(wav)
+                let heard = withSong(vocals, songId)
                 let segs = try await Task.detached(priority: .userInitiated) {
-                    try Whisper.transcribe(audio) { k, n in progress(.listening(k, n)) }
+                    try model.transcribe(vocals, listen: heard) { k, n in progress(.listening(k, n)) }
                 }.value
                 for s in segs {
-                    let n = s.words.count
-                    let dur = max(0.2, s.end - s.start)
                     for (i, w) in s.words.enumerated() {
-                        let a = s.start + dur * Double(i) / Double(n), b = s.start + dur * Double(i + 1) / Double(n)
+                        // never before the word in front, so the order stays right
+                        let a = max(s.starts[i], (words.last?.start ?? -1) + 0.001)
+                        let b = i + 1 < s.starts.count ? max(a, s.starts[i + 1]) : max(a + 0.2, s.end)
                         words.append(Word(text: w.text, start: a, end: b, confidence: w.prob, newLine: i == 0))
                     }
                 }
@@ -69,6 +64,50 @@ enum LyricsWriter {
         for i in lines.indices { lines[i].text = fixed[i] }
         if lines.isEmpty { throw Failure(text: "No words could be made out in the vocals. You can paste the lyrics instead.") }
         return lines
+    }
+
+    /// Times lyrics the song already has, or that you pasted in, to the vocals. Needs one of the downloaded models.
+    static func sync(songId: String, lines: [String], progress: @escaping @Sendable (Stage) -> Void = { _ in }) async throws -> [Line] {
+        let wav = try vocalsFile(songId)
+        defer { try? FileManager.default.removeItem(at: wav) }
+        do {
+            let model = LyricsModel.timer
+            try await getModel(model, progress)
+            let vocals = try readMono16k(wav)
+            let heard = withSong(vocals, songId)
+            let timed = try await Task.detached(priority: .userInitiated) {
+                try model.time(lines, vocals: vocals, listen: heard) { k, n in progress(.listening(k, n)) }
+            }.value
+            return timed.map { Line(text: $0.text, start: $0.words.first ?? 0, words: $0.words) }
+        } catch let f as Failure {
+            throw f
+        } catch {
+            throw Failure(text: "Timing the lyrics stopped (\(describe(error))).")
+        }
+    }
+
+    /// The vocal stem as a 16 kHz mono file in the temporary folder.
+    private static func vocalsFile(_ songId: String) throws -> URL {
+        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("vocals-\(songId).caf")
+        let ready: Bool
+        do { ready = try prepareVocals(from: Paths.stem(songId, Stem.vocals.rawValue), to: wav) }
+        catch { throw Failure(text: "Couldn't prepare the vocals (\(describe(error))).") }
+        guard ready else { throw Failure(text: "This song has almost no vocals, so there are no lyrics to write.") }
+        return wav
+    }
+
+    private static func getModel(_ model: LyricsModel, _ progress: @escaping @Sendable (Stage) -> Void) async throws {
+        if model.ready { return }
+        do { try await model.download { progress(.downloading($0)) } }
+        catch { throw Failure(text: "Couldn't download the lyrics model (\(describe(error))). Check your connection and try again.") }
+    }
+
+    /// The models hear words better with the song around them; without the original it gets the bare vocals (nil).
+    private static func withSong(_ vocals: [Float], _ songId: String) -> [Float]? {
+        let songWav = FileManager.default.temporaryDirectory.appendingPathComponent("song-\(songId).caf")
+        defer { try? FileManager.default.removeItem(at: songWav) }
+        guard (try? prepareVocals(from: Paths.original(songId), to: songWav)) == true, let song = try? readMono16k(songWav) else { return nil }
+        return Whisper.blend(vocals: vocals, song: song)
     }
 
     private static func describe(_ e: Error) -> String {
@@ -141,7 +180,7 @@ enum LyricsWriter {
     }
 
     /// The prepared 16 kHz vocals as samples.
-    private static func readMono16k(_ url: URL) throws -> [Float] {
+    static func readMono16k(_ url: URL) throws -> [Float] {
         let f = try AVAudioFile(forReading: url)
         guard let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)) else { return [] }
         if f.length > 0 { try f.read(into: buf, frameCount: AVAudioFrameCount(f.length)) }
@@ -258,48 +297,30 @@ enum LyricsWriter {
 
     // MARK: repeated lines
 
-    /// Makes lines that repeat (a chorus, a hook) agree with each other. Each copy is recognised on its own,
-    /// so one may miss a word or spell it differently; the words most copies agree on win, and sure words
-    /// count more than words marked (?). Lines that are only somewhat alike are left alone.
+    /// Uses repeated lines (a chorus, a hook) to settle words marked (?): the word that sure copies of the line have
+    /// in that place wins. Words the recogniser was sure of are never changed, because verses are often nearly alike
+    /// on purpose; making whole lines agree got more words wrong than right (tools/lyrics_bench).
     static func harmonize(_ lines: [String]) -> [String] {
         let toks = lines.map { $0.split(separator: " ").map(String.init) }
         let norm = toks.map { $0.map(key) }
-        let n = lines.count
-        var parent = Array(0..<n)
-        func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
-        for i in 0..<n where norm[i].filter({ !$0.isEmpty }).count >= 3 {
-            for j in (i + 1)..<n where norm[j].filter({ !$0.isEmpty }).count >= 3 {
-                let d = distance(norm[i], norm[j])
-                if 1 - Double(d) / Double(max(norm[i].count, norm[j].count)) >= 0.7 { parent[root(j)] = root(i) }
-            }
-        }
+        let long = norm.map { $0.filter { !$0.isEmpty }.count >= 3 }
         var out = lines
-        let groups = Dictionary(grouping: 0..<n, by: root).values.filter { $0.count > 1 }
-        for g in groups {
-            // the copy with the most sure words is the reference
-            let ref = g.max { sure(toks[$0]) < sure(toks[$1]) }!
-            var votes = [[String: (Double, String, Bool)]](repeating: [:], count: toks[ref].count)  // key → (weight, word, sure)
-            for i in g {
-                let map = align(norm[ref], norm[i])
-                for (r, j) in map.enumerated() {
-                    guard let j else { votes[r]["", default: (0, "", true)].0 += 1; continue }
-                    let w = toks[i][j], k = norm[i][j]
-                    if w == unclearGap { continue }
-                    let isSure = !w.hasSuffix(unsureMark)
-                    let word = isSure ? w : String(w.dropLast(unsureMark.count))
-                    var v = votes[r][k] ?? (0, word, false)
-                    v.0 += isSure ? 1 : 0.35
-                    if isSure && !v.2 { v.1 = word; v.2 = true }
-                    votes[r][k] = v
+        for i in lines.indices where long[i] && toks[i].contains(where: { $0.hasSuffix(unsureMark) }) {
+            var votes = [[String: (count: Int, word: String)]](repeating: [:], count: toks[i].count)
+            for j in lines.indices where j != i && long[j] {
+                let d = distance(norm[i], norm[j])
+                guard 1 - Double(d) / Double(max(norm[i].count, norm[j].count)) >= 0.7 else { continue }
+                for (r, q) in align(norm[i], norm[j]).enumerated() {
+                    guard let q, toks[j][q] != unclearGap, !toks[j][q].hasSuffix(unsureMark) else { continue }
+                    votes[r][norm[j][q], default: (0, toks[j][q])].count += 1
                 }
             }
-            var words: [String] = []
-            for col in votes {
-                guard let best = col.max(by: { $0.value.0 < $1.value.0 }), !best.key.isEmpty else { continue }
-                words.append(best.value.2 ? best.value.1 : best.value.1 + unsureMark)
+            var words = toks[i]
+            for r in words.indices where words[r].hasSuffix(unsureMark) {
+                if let best = votes[r].max(by: { ($0.value.count, $1.key) < ($1.value.count, $0.key) }) { words[r] = best.value.word }
             }
             let text = words.joined(separator: " ")
-            for i in g where !text.isEmpty { out[i] = text.prefix(1).uppercased() + text.dropFirst() }
+            out[i] = text.prefix(1).uppercased() + text.dropFirst()
         }
         return out
     }
@@ -309,7 +330,6 @@ enum LyricsWriter {
         let base = w.hasSuffix(unsureMark) ? String(w.dropLast(unsureMark.count)) : w
         return base.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "'" }
     }
-    private static func sure(_ t: [String]) -> Int { t.filter { !$0.hasSuffix(unsureMark) && $0 != unclearGap }.count }
 
     /// Word-level edit distance.
     private static func distance(_ a: [String], _ b: [String]) -> Int {
@@ -356,7 +376,7 @@ enum LyricsWriter {
             guard let first = cur.first else { return }
             var t = cur.map(\.text).joined(separator: " ")
             t = t.prefix(1).uppercased() + t.dropFirst()
-            lines.append(Line(text: t, start: first.start))
+            lines.append(Line(text: t, start: first.start, words: cur.map(\.start)))
             cur = []
         }
         for w in words.sorted(by: { $0.start < $1.start }) {

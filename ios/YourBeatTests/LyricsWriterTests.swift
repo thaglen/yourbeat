@@ -57,7 +57,7 @@ final class LyricsHarmonizeTests: XCTestCase {
             "Every star is burning bright",
             "Walking through the city lights",
             "Hold on to the nite(?)",
-            "Every star is bright",
+            "Every start(?) is burning bright",
             "Something new in a different verse",
             "Hold on to the night",
             "Every stair(?) is burning bright",
@@ -68,6 +68,9 @@ final class LyricsHarmonizeTests: XCTestCase {
         XCTAssertEqual(out[4], "Every star is burning bright")
         XCTAssertEqual(out[7], "Every star is burning bright")
         XCTAssertEqual(out[2], lines[2])
+        // a sure word stays, even when a nearly identical line has another one there
+        let verses = ["I will wait for you tonight", "I will pray for you tonight", "I will wait for you tonight"]
+        XCTAssertEqual(LyricsWriter.harmonize(verses), verses)
         XCTAssertEqual(out[5], lines[5])
     }
 }

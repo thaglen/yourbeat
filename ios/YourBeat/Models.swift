@@ -121,6 +121,7 @@ struct Song: Codable, Identifiable, Hashable {
     var lyricsEdited: Bool? = nil          // you've edited the lyrics since they were written or pasted
     var lyricsWritten: String? = nil       // the version written from the vocals, kept so edits can be undone
     var lyricsWrittenTimes: [Int64]? = nil
+    var lyricWordTimes: [[Int64]]? = nil   // start frame of each word, line by line, for lines timed to the vocals (see wordTimes)
     var credit: String? = nil              // demo songs: the attribution their license asks for
 
     var duration: Double { Double(length) / kSampleRate }

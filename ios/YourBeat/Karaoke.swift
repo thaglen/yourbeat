@@ -149,21 +149,24 @@ struct KaraokeView: View {
         let start = t[min(cur, t.count - 1)]
         let next: Int64? = cur + 1 < min(t.count, lines.count) ? t[cur + 1] : nil
         let words = Self.displayWords(lines[cur])
+        // each word lights up when it's sung, if the line was timed to the vocals. Otherwise it's a guess from the line's length:
         // a line is usually sung in well under the time to the next one
+        let sung = song.wordTimes(cur)
         let sungFor = Double(min((next ?? start + Int64(6 * kSampleRate)) - start, Int64((Double(words.count) * 0.42 + 0.8) * kSampleRate)))
         let progress = started ? min(1, Double(frame - start) / max(1, sungFor)) : 0
-        let lineDone = started && progress >= 1
+        let lit = !started ? 0 : sung.map { w in w.filter { $0 <= frame }.count } ?? Int((progress * Double(words.count)).rounded(.up))
+        let lineDone = started && (sung.map { frame >= ($0.last ?? start) + Int64(0.8 * kSampleRate) } ?? (progress >= 1))
         let waitSec = Double((next ?? frame) - frame) / kSampleRate / max(0.25, player.rate)
         VStack(spacing: textSize * 0.45) {
             Group {
-                if cur > 0 { lineText(Self.displayWords(lines[cur - 1]), lit: 1, size: textSize * 0.6).opacity(0.35) } else { Color.clear.frame(height: textSize * 0.6) }
+                if cur > 0 { lineText(Self.displayWords(lines[cur - 1]), lit: .max, size: textSize * 0.6).opacity(0.35) } else { Color.clear.frame(height: textSize * 0.6) }
             }
             // before the first line, or a long instrumental gap: a countdown to the next line
             if !started {
                 countdown(Double(t[0] - frame) / kSampleRate / max(0.25, player.rate), label: "Get ready")
                 lineText(words, lit: 0, size: textSize).opacity(0.6).onTapGesture { player.seek(to: t[0]) }
             } else {
-                lineText(words, lit: progress, size: textSize)
+                lineText(words, lit: lit, size: textSize)
                     .scaleEffect(lineDone ? 0.97 : 1)
                     .onLongPressGesture { editLine = cur; editing = true }
                 if lineDone && next != nil && waitSec > 4 {
@@ -193,15 +196,14 @@ struct KaraokeView: View {
     }
 
     /// Words fill in from left to right as the line goes by.
-    private func lineText(_ words: [String], lit: Double, size: Double) -> some View {
-        let n = Int((lit * Double(words.count)).rounded(.up))
-        return words.enumerated().reduce(Text("")) { acc, item in
+    private func lineText(_ words: [String], lit n: Int, size: Double) -> some View {
+        words.enumerated().reduce(Text("")) { acc, item in
             let (k, w) = item
             let t = Text(k == 0 ? w : " " + w).foregroundColor(k < n ? Color(hex: 0xff6b9a) : .white)
             return acc + t
         }
         .font(.system(size: size, weight: .heavy, design: .rounded))
-        .shadow(color: lit > 0 ? Color(hex: 0xff6b9a).opacity(0.35) : .clear, radius: 10)
+        .shadow(color: n > 0 ? Color(hex: 0xff6b9a).opacity(0.35) : .clear, radius: 10)
         .minimumScaleFactor(0.5)
         .lineLimit(4)
     }
