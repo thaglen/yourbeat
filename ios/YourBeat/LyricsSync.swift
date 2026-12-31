@@ -160,6 +160,8 @@ enum LyricsSync {
 
     // MARK: timing
 
+    static let mismatch = LyricsWriter.Failure(text: "These lyrics don't seem to match the singing in this song, so they couldn't be timed. Check that they're for this version, or tap along to sync them.")
+
     /// Times `lines` to a song. `vocals` and `listen` are as for Whisper.transcribe.
     static func time(_ lines: [String], vocals: [Float], listen: [Float]?, progress: @escaping @Sendable (Int, Int) -> Void) throws -> [Timed] {
         let split = lines.map(words)
@@ -172,7 +174,7 @@ enum LyricsSync {
         let heard = try Whisper.transcribe(vocals, listen: listen, engine: engine) { k, _ in progress(k, 2 * count) }
         let spans = heard.pieces.map { (Double($0.0) / 16_000, Double($0.1) / 16_000) }
         let said = heard.segments.flatMap { s in zip(s.words, s.starts).map { (key: key($0.text), start: $1) } }.filter { !$0.key.isEmpty }
-        let none = LyricsWriter.Failure(text: "These lyrics don't seem to match the singing in this song, so they couldn't be timed. Check that they're for this version, or tap along to sync them.")
+        let none = mismatch
         guard !spans.isEmpty, !said.isEmpty else { throw none }
 
         // seconds of singing before each 50 ms of the song

@@ -28,12 +28,12 @@ enum LyricsWriter {
         defer { try? FileManager.default.removeItem(at: wav) }
         var words: [Word] = []
         do {
-            if Whisper.enabled {
-                try await getModel(progress)
+            if let model = LyricsModel.writer {
+                try await getModel(model, progress)
                 let vocals = try readMono16k(wav)
                 let heard = withSong(vocals, songId)
                 let segs = try await Task.detached(priority: .userInitiated) {
-                    try Whisper.transcribe(vocals, listen: heard) { k, n in progress(.listening(k, n)) }
+                    try model.transcribe(vocals, listen: heard) { k, n in progress(.listening(k, n)) }
                 }.value
                 for s in segs {
                     for (i, w) in s.words.enumerated() {
@@ -66,16 +66,17 @@ enum LyricsWriter {
         return lines
     }
 
-    /// Times lyrics the song already has, or that you pasted in, to the vocals. Needs the Whisper model.
+    /// Times lyrics the song already has, or that you pasted in, to the vocals. Needs one of the downloaded models.
     static func sync(songId: String, lines: [String], progress: @escaping @Sendable (Stage) -> Void = { _ in }) async throws -> [Line] {
         let wav = try vocalsFile(songId)
         defer { try? FileManager.default.removeItem(at: wav) }
         do {
-            try await getModel(progress)
+            let model = LyricsModel.timer
+            try await getModel(model, progress)
             let vocals = try readMono16k(wav)
             let heard = withSong(vocals, songId)
             let timed = try await Task.detached(priority: .userInitiated) {
-                try LyricsSync.time(lines, vocals: vocals, listen: heard) { k, n in progress(.listening(k, n)) }
+                try model.time(lines, vocals: vocals, listen: heard) { k, n in progress(.listening(k, n)) }
             }.value
             return timed.map { Line(text: $0.text, start: $0.words.first ?? 0, words: $0.words) }
         } catch let f as Failure {
@@ -95,13 +96,13 @@ enum LyricsWriter {
         return wav
     }
 
-    private static func getModel(_ progress: @escaping @Sendable (Stage) -> Void) async throws {
-        if Whisper.ready { return }
-        do { try await Whisper.download { progress(.downloading($0)) } }
+    private static func getModel(_ model: LyricsModel, _ progress: @escaping @Sendable (Stage) -> Void) async throws {
+        if model.ready { return }
+        do { try await model.download { progress(.downloading($0)) } }
         catch { throw Failure(text: "Couldn't download the lyrics model (\(describe(error))). Check your connection and try again.") }
     }
 
-    /// Whisper hears words better with the song around them; without the original it gets the bare vocals (nil).
+    /// The models hear words better with the song around them; without the original it gets the bare vocals (nil).
     private static func withSong(_ vocals: [Float], _ songId: String) -> [Float]? {
         let songWav = FileManager.default.temporaryDirectory.appendingPathComponent("song-\(songId).caf")
         defer { try? FileManager.default.removeItem(at: songWav) }

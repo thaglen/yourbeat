@@ -152,9 +152,9 @@ struct LyricsCard: View {
         }
         .confirmationDialog("Download the lyrics model?", isPresented: $askDownload, titleVisibility: .visible) {
             if let l = afterDownload {
-                Button("Download (about \(Whisper.approxMB) MB) and time the lyrics") { timeLyrics(l, allowDownload: true) }
+                Button("Download (about \(LyricsModel.timer.size)) and time the lyrics") { timeLyrics(l, allowDownload: true) }
             } else {
-                Button("Download (about \(Whisper.approxMB) MB) and write") { writeLyrics(allowDownload: true) }
+                Button("Download (about \((LyricsModel.writer ?? .whisper).size)) and write") { writeLyrics(allowDownload: true) }
                 Button("Use Apple's speech recognition instead") {
                     UserDefaults.standard.set("apple", forKey: "lyricsEngine")
                     writeLyrics()
@@ -162,7 +162,7 @@ struct LyricsCard: View {
             }
             Button("Not now", role: .cancel) { afterDownload = nil }
         } message: {
-            Text(afterDownload != nil ? "To time lyrics, YourBeat listens to the vocals with Whisper, a speech model that runs on your iPhone, so your music never leaves it. It's a one-time download of about \(Whisper.approxMB) MB, so use Wi-Fi. Without it you can still tap along to sync." : "YourBeat writes lyrics with Whisper, a speech model that runs on your iPhone, so your music never leaves it. It's a one-time download of about \(Whisper.approxMB) MB, so use Wi-Fi. Apple's built-in recognition needs no download but gets more words wrong. You can switch in Settings.")
+            Text(downloadNote)
         }
         .confirmationDialog("Replace your edited lyrics?", isPresented: $confirmRewrite, titleVisibility: .visible) {
             Button("Write again from the vocals", role: .destructive) { writeLyrics() }
@@ -171,6 +171,15 @@ struct LyricsCard: View {
     }
 
     @State private var editLine: Int?
+
+    /// What the download is for, how big it is and what to do without it.
+    private var downloadNote: String {
+        let timing = afterDownload != nil
+        let m = timing ? LyricsModel.timer : LyricsModel.writer ?? .whisper
+        let what = timing ? "To time lyrics, YourBeat listens to the vocals with \(m.name)" : "YourBeat writes lyrics with \(m.name)"
+        let without = timing ? "Without it you can still tap along to sync." : "Apple's built-in recognition needs no download but gets more words wrong. You can switch in Settings."
+        return "\(what), a speech model that runs on your iPhone, so your music never leaves it. It's a one-time download of about \(m.size), so use Wi-Fi. \(without)"
+    }
 
     /// During syncing, show the line being stamped; otherwise the line playing now.
     private func currentLine(_ frame: Int64) -> Int? {
@@ -195,10 +204,10 @@ struct LyricsCard: View {
     /// Listens to the vocals and gives every word of these lines its time.
     private func timeLyrics(_ lines: [String], allowDownload: Bool = false) {
         guard !lines.isEmpty else { return }
-        if !Whisper.ready && !allowDownload { afterDownload = lines; askDownload = true; return }
+        if !LyricsModel.timer.ready && !allowDownload { afterDownload = lines; askDownload = true; return }
         afterDownload = nil
         let ai = song.lyricsByAI == true
-        work("Timing lyrics", saying: "Matching the lyrics to the vocals") { id, stage in
+        work("Timing lyrics", with: LyricsModel.timer, saying: "Matching the lyrics to the vocals") { id, stage in
             let timed = try await LyricsWriter.sync(songId: id, lines: lines, progress: stage)
             return LyricsSave(text: lines.joined(separator: "\n"), times: timed.map { Int64($0.start * kSampleRate) }, ai: ai, source: .synced,
                               words: timed.map { $0.words.map { Int64($0 * kSampleRate) } })
@@ -206,15 +215,15 @@ struct LyricsCard: View {
     }
 
     private func writeLyrics(allowDownload: Bool = false) {
-        if Whisper.enabled && !Whisper.ready && !allowDownload { afterDownload = nil; askDownload = true; return }
-        work("Writing lyrics", saying: "Listening to the vocals") { id, stage in
+        if let m = LyricsModel.writer, !m.ready, !allowDownload { afterDownload = nil; askDownload = true; return }
+        work("Writing lyrics", with: LyricsModel.writer, saying: "Listening to the vocals") { id, stage in
             let lines = try await LyricsWriter.write(songId: id, progress: stage)
             return LyricsSave(text: lines.map(\.text).joined(separator: "\n"), times: lines.map { Int64($0.start * kSampleRate) }, ai: true, source: .written,
                               words: lines.map { $0.words.map { Int64($0 * kSampleRate) } })
         }
     }
 
-    private func work(_ name: String, saying: String, _ job: @escaping (String, @escaping @Sendable (LyricsWriter.Stage) -> Void) async throws -> LyricsSave) {
+    private func work(_ name: String, with model: LyricsModel?, saying: String, _ job: @escaping (String, @escaping @Sendable (LyricsWriter.Stage) -> Void) async throws -> LyricsSave) {
         guard !writing else { return }
         writing = true
         writingText = ""
@@ -233,7 +242,7 @@ struct LyricsCard: View {
                     Task { @MainActor in
                         switch stage {
                         case .downloading(let p):
-                            writingText = "Downloading the lyrics model (one time only): \(Int(p * Double(Whisper.approxMB))) of \(Whisper.approxMB) MB"
+                            writingText = "Downloading the lyrics model (one time only): \(Int(p * Double(model?.approxMB ?? 0))) of \(model?.approxMB ?? 0) MB"
                         case .listening(let k, let n):
                             writingText = "\(saying): part \(k) of \(n)…"
                         }

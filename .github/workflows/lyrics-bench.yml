@@ -39,7 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         group: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-        what: [app, qwen, cohere]
+        what: [cohere]   # any of app, qwen, cohere; the rest of the last round is in run 52859268487, full-size Cohere in 52867200610
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -52,11 +52,11 @@ jobs:
           pip install -q numpy onnxruntime==1.24.4 soundfile soxr
           cd work; mkdir -p models res cache; B=../tools/lyrics_bench; export PYTHONPATH=$PWD/$B T=4
           for f in encoder.onnx decoder.onnx mel.bin vocab.bin config.json; do curl -sSL -o models/whisper_$f $REL/whisper-v1/whisper_$f; done
-          TORCH="pip install -q torch --index-url https://download.pytorch.org/whl/cpu"
+          TORCH="pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu"
           case "${{ matrix.what }}" in
             app) H=https://huggingface.co/redbaty/ytm-lyrics-aligner/resolve/main
                  curl -sSL -o models/ctc.onnx $H/aligner-int8.onnx; curl -sSL -o models/ctc-vocab.json $H/vocab.json
                  python $B/big.py ctc mix stem b100 vox; python $B/exp.py base; python $B/exp.py r100; python $B/timing.py; python $B/big.py app;;
             qwen) $TORCH; pip install -q qwen-asr; python $B/big.py Qwen/Qwen3-ASR-1.7B stem b30 vox;;
-            cohere) $TORCH; pip install -q "transformers[audio]>=5.27.0"; python $B/big.py CohereLabs/cohere-transcribe-2.0-nano stem b100; python $B/big.py CohereLabs/cohere-transcribe-2.0 stem b100;;
+            cohere) $TORCH; pip install -q "transformers[audio]>=5.27.0"; python $B/big.py CohereLabs/cohere-transcribe-2.0@4 b100; python $B/big.py CohereLabs/cohere-transcribe-2.0@8 b100;;
           esac
