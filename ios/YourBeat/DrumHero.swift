@@ -53,7 +53,7 @@ struct DrumMoment: Codable, Equatable {
 }
 
 struct DrumChart: Codable, Equatable {
-    static let currentVersion = 1
+    static let currentVersion = 2   // 2: no notes from the faint leftovers in a drum track before the drums come in
     var version = DrumChart.currentVersion
     var moments: [DrumMoment]
 
@@ -70,7 +70,7 @@ struct DrumChart: Codable, Equatable {
     /// The saved notes, or listens to the drum stem and saves them.
     static func find(_ songId: String, length: Int64) throws -> DrumChart {
         if let c = load(songId) { return c }
-        let c = DrumChart(moments: group(DrumListener.hits(try GameScorer.readMono([Paths.stem(songId, Stem.drums.rawValue)], from: 0, count: length))))
+        let c = DrumChart(moments: group(DrumListener.song(try GameScorer.readMono([Paths.stem(songId, Stem.drums.rawValue)], from: 0, count: length))))
         c.save(songId)
         return c
     }
@@ -102,9 +102,25 @@ enum DrumListener {
     /// "hits" that a silent stretch seems to have once it's turned up.
     static func hits(_ x: [Float]) -> [DrumHit] { gate(DrumTranscriber.hits(x, faintTicks: (0.3, 0.4)), x) }
 
+    /// Hits in a whole drum stem. Where nobody drums, a stem still holds faint leftovers of the other instruments, which the
+    /// transcriber turns into notes. On 16 songs split with the app's own model, this check took such notes from 40 to 8 and
+    /// lost about 1% of the real hits, all of them faint.
+    static func song(_ x: [Float]) -> [DrumHit] { loudEnough(hits(x), x) }
+
+    static func loudEnough(_ found: [DrumHit], _ x: [Float]) -> [DrumHit] {
+        func peak(_ h: DrumHit) -> Float {
+            let a = max(0, Int((h.time - 0.02) * kSampleRate)), z = min(x.count, Int((h.time + 0.06) * kSampleRate))
+            return a < z ? x[a..<z].reduce(0) { max($0, abs($1)) } : 0
+        }
+        let level = found.map(peak)
+        guard !level.isEmpty else { return [] }
+        let loud = level.sorted()[min(level.count - 1, level.count * 98 / 100)]
+        return zip(found, level).filter { $0.1 > max(0.01, 0.05 * loud) }.map(\.0)
+    }
+
     /// Hits in your playing. The transcriber measures each drum against the others it hears, so a take on the snare alone would
     /// seem to have quiet kicks and hi-hats in it. Here each hit must also have the sound of its drum: lows for a kick,
-    /// more body than hiss for a snare or tom, and hiss for a cymbal.
+    /// more than the top of the hiss for a snare or tom, and hiss for a cymbal.
     static func played(_ x: [Float]) -> [DrumHit] {
         let found = hits(x), n = x.count / DrumTranscriber.hop, bands = DrumTranscriber.bands, mid = DrumTranscriber.mid
         guard !found.isEmpty else { return [] }
@@ -128,7 +144,7 @@ enum DrumListener {
             }
             switch h.drum.group {
             case .kick: return log2(low / body) > -2.5 && log2(low / noise) > -0.5
-            case .snare, .tom: return body > air
+            case .snare, .tom: return body + noise > 2 * air
             case .cymbal: return log2(noise / air) < 3.4
             }
         }
@@ -280,17 +296,53 @@ final class LiveDrums {
 struct DrumScore: Hashable { var group: DrumGroup; var hits: Int; var expected: Int }
 
 enum DrumScorer {
+    /// A Bluetooth speaker can play the song a good deal later than the iPhone knows, and then even perfect playing seems
+    /// to be late throughout. This finds a shift of the whole take that makes far more hits fit, or 0.
+    static func steadyDelay(notes: [(time: Double, groups: Set<DrumGroup>)], heard: [(time: Double, groups: Set<DrumGroup>)]) -> Double {
+        guard notes.count >= 12, heard.count >= 12 else { return 0 }
+        func fitting(_ shift: Double) -> Int {
+            var j0 = 0, n = 0
+            for e in notes {
+                let t = e.time + shift
+                while j0 < heard.count, heard[j0].time < t - 0.04 { j0 += 1 }
+                var j = j0
+                while j < heard.count, heard[j].time <= t + 0.04 {
+                    if e.groups.contains(where: { $0.heard(in: heard[j].groups) }) { n += 1; break }
+                    j += 1
+                }
+            }
+            return n
+        }
+        let now = [-0.04, 0, 0.04].map(fitting).max()!
+        let shifts = stride(from: -0.16, through: 0.4, by: 0.02).filter { abs($0) > 0.07 }.map { (shift: $0, fits: fitting($0)) }
+        guard let most = shifts.map(\.fits).max(), most * 2 >= notes.count, Double(most) >= 1.4 * Double(now) else { return 0 }
+        // the middle of the shifts that fit about as well, nearest to none
+        let good = shifts.filter { Double($0.fits) >= 0.95 * Double(most) }
+        let near = good.min { abs($0.shift) < abs($1.shift) }!.shift
+        let run = good.map(\.shift).filter { abs($0 - near) < 0.07 }
+        return run.reduce(0, +) / Double(run.count)
+    }
+
+    /// A take heard through the mic.
     static func score(songId: String, chart: DrumChart, level: HeroLevel, mic: [Float], micRate: Double, micFirstHost: Double?,
                       endHost: Double, timeline: [PlayerEngine.PlaySegment], latency: Double, markers: [Marker] = []) -> Result<GameResult, Error> {
-        guard let first = micFirstHost, mic.count > Int(micRate * 2) else {
-            return .failure(GameError.msg("The take was too short to score. Play for at least a few seconds."))
-        }
-        let pieces = GameScorer.pieces(songId: songId, first: first, micEnd: first + Double(mic.count) / micRate, endHost: endHost,
-                                       timeline: timeline, latency: latency)
-        guard !pieces.isEmpty else { return .failure(GameError.msg("Nothing played during the take.")) }
+        guard let first = micFirstHost, mic.count > Int(micRate * 2) else { return .failure(tooShort) }
         guard GameScorer.audible(GameScorer.features(mic, rate: micRate)) else {
             return .failure(GameError.msg("YourBeat couldn't hear you play. Move the phone closer to your drums and try again."))
         }
+        let hits = DrumListener.played(DrumListener.resample(mic, from: micRate))
+        return score(songId: songId, chart: chart, level: level, hits: hits, first: first, seconds: Double(mic.count) / micRate,
+                     endHost: endHost, timeline: timeline, latency: latency, markers: markers)
+    }
+
+    private static let tooShort = GameError.msg("The take was too short to score. Play for at least a few seconds.")
+
+    /// `hits` are in seconds from the host time `first`.
+    static func score(songId: String, chart: DrumChart, level: HeroLevel, hits played: [DrumHit], first: Double, seconds: Double,
+                      endHost: Double, timeline: [PlayerEngine.PlaySegment], latency: Double, markers: [Marker] = []) -> Result<GameResult, Error> {
+        guard seconds > 2 else { return .failure(tooShort) }
+        let pieces = GameScorer.pieces(songId: songId, first: first, micEnd: first + seconds, endHost: endHost, timeline: timeline, latency: latency)
+        guard !pieces.isEmpty else { return .failure(GameError.msg("Nothing played during the take.")) }
         // the notes in mic time
         let notes = chart.moments(level)
         var expected: [(mic: Double, note: DrumMoment)] = []
@@ -306,9 +358,11 @@ enum DrumScorer {
             return .failure(GameError.msg("There are no drums in this stretch of the song. Pick another part of the song."))
         }
         // your playing, with hits together as one
-        let heard = DrumChart.group(DrumListener.played(DrumListener.resample(mic, from: micRate)))
+        var heard = DrumChart.group(played)
             .map { (time: Double($0.frame) / kSampleRate, groups: $0.groups.intersection(level.groups.union([.tom]))) }
             .filter { !$0.groups.isEmpty }
+        let delay = steadyDelay(notes: expected.map { ($0.mic, $0.note.groups) }, heard: heard)
+        for k in heard.indices { heard[k].time -= delay }
 
         var used = [Bool](repeating: false, count: heard.count)
         var quality = [Double](repeating: 0, count: expected.count)
@@ -376,8 +430,9 @@ enum DrumScorer {
         var res = GameResult(stem: .drums, score: Int((total * 100).rounded()), timing: Int((timing * 100).rounded()),
                              notes: Int((rightDrum * 100).rounded()), hits: hits, expected: expected.count, extras: extras,
                              offsetMs: offsets.isEmpty ? nil : Int((offsets.reduce(0, +) / Double(offsets.count) * 1000).rounded()),
-                             sections: sections, seconds: Double(mic.count) / micRate)
+                             sections: sections, seconds: seconds)
         res.label = level.scoreName
+        if delay != 0 { res.delayMs = Int((delay * 1000).rounded()) }
         res.drums = DrumGroup.allCases.map { drums[$0]! }.filter { $0.expected > 0 }
         func longest(_ idx: [Int]) -> Int {
             var best = 0, run = 0

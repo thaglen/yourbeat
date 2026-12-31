@@ -58,6 +58,8 @@ struct GameResult: Identifiable {
     var levelName: String?
     /// Drums only: how you did on each kind of drum.
     var drums: [DrumScore] = []
+    /// Drums only: a delay of the whole take that was taken out of the score, as from a Bluetooth speaker.
+    var delayMs: Int?
     // filled in after scoring: new records and a line about the take
     var records: [GameRecord] = []
     var quip = ""
@@ -146,16 +148,23 @@ final class GameController: ObservableObject {
     private var drums: (chart: DrumChart, level: HeroLevel)?
     private var live: LiveDrums?
     private var liveBusy = false
+    private var fromKit = false
+    private var padHits: [DrumHit] = []   // in host time
 
     func start(stem: Stem, song: Song, allTakes: [GameTake], player: PlayerEngine, countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?,
                level: HeroLevel = .full) async {
         guard state == .idle else { return }
         problem = nil
-        judge = nil; live = nil; drums = nil
+        judge = nil; live = nil; drums = nil; padHits = []
         state = .preparing
         defer { if state == .preparing { state = .idle } }
-        let ok = await AVAudioApplication.requestRecordPermission()
-        guard ok else { problem = "Allow microphone access in Settings › YourBeat to use game mode."; return }
+        // a kit plugged in over USB says exactly what was hit, so the mic isn't needed
+        if stem == .drums { MidiDrums.shared.start() }
+        fromKit = stem == .drums && MidiDrums.shared.isConnected
+        if !fromKit {
+            let ok = await AVAudioApplication.requestRecordPermission()
+            guard ok else { problem = "Allow microphone access in Settings › YourBeat to use game mode."; return }
+        }
         if stem == .drums {
             let id = song.id, length = song.length
             do { drums = (try await Task.detached(priority: .userInitiated) { try DrumChart.find(id, length: length) }.value, level) }
@@ -169,16 +178,20 @@ final class GameController: ObservableObject {
         self.allTakes = allTakes
         bestScore = song.bestScores?[stem == .drums ? level.scoreName : stem.name]
         player.pause()
-        PlayerEngine.gameListening = true
-        PlayerEngine.activateSession()
-        let m = MicCapture()
-        do { try m.start() } catch {
-            PlayerEngine.gameListening = false
+        if fromKit {
+            MidiDrums.shared.onHit = { [weak self] h in self?.padHit(h) }
+        } else {
+            PlayerEngine.gameListening = true
             PlayerEngine.activateSession()
-            problem = "Couldn't start the microphone: \(error.localizedDescription)"
-            return
+            let m = MicCapture()
+            do { try m.start() } catch {
+                PlayerEngine.gameListening = false
+                PlayerEngine.activateSession()
+                problem = "Couldn't start the microphone: \(error.localizedDescription)"
+                return
+            }
+            mic = m
         }
-        mic = m
         // mute the part you're playing
         savedGains = song.state.gains
         var g = savedGains
@@ -191,13 +204,18 @@ final class GameController: ObservableObject {
             var j = DrumJudge(moments: drums.chart.moments(drums.level), from: player.currentFrame)
             j.rate = player.rate
             judge = j
-            live = LiveDrums()
+            if !fromKit { live = LiveDrums() }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let mic = self.mic else { return }
-                self.level = mic.level
-                self.listenLive(mic)
+                guard let self else { return }
+                if let mic = self.mic {
+                    self.level = mic.level
+                    self.listenLive(mic)
+                } else {
+                    self.level *= 0.6
+                    if let p = self.player, p.isPlaying, !p.countingIn { self.judge?.advance(to: p.currentFrame) }
+                }
                 // the round ends when playback stops (end of song, or pause)
                 if self.state == .listening, !(self.player?.isPlaying ?? false), PlayerEngine.nowSec - self.startedAt > 1 { self.finish() }
             }
@@ -214,6 +232,19 @@ final class GameController: ObservableObject {
         }
         j.advance(to: frame)
         judge = j
+    }
+
+    /// A pad of the plugged-in kit was hit.
+    private func padHit(_ h: MidiDrums.Hit) {
+        guard state == .listening, let drum = MidiDrums.shared.drum(for: h.note) else { return }
+        padHits.append(DrumHit(time: h.host, drum: drum))
+        level = max(level, Float(h.velocity) / 190)
+        guard let player, player.isPlaying, !player.countingIn else { return }
+        let at = player.currentFrame
+        judge?.advance(to: at)
+        let f = at - Int64((PlayerEngine.nowSec - h.host + latency) * kSampleRate * player.rate)
+        if let lp = player.loopRange, at >= lp.a, f < lp.a { return }
+        judge?.hear(drum.group, at: f)
     }
 
     /// Finds your newest drum hits and marks the notes they belong to.
@@ -238,32 +269,40 @@ final class GameController: ObservableObject {
         }
     }
 
-    /// How long after the song is scheduled your playing along with it reaches the mic.
+    /// How long after the song is scheduled your playing along with it reaches the mic, or the app from a plugged-in kit.
     private var latency: Double {
         let rate = player?.rate ?? 1
-        return AVAudioSession.sharedInstance().inputLatency + AVAudioSession.sharedInstance().outputLatency
-            + PlayerEngine.held(rate: rate) / rate / kSampleRate + Double(UserDefaults.standard.integer(forKey: "gameOffsetMs")) / 1000
+        return (fromKit ? 0 : AVAudioSession.sharedInstance().inputLatency) + AVAudioSession.sharedInstance().outputLatency
+            + PlayerEngine.held(rate: rate) / rate / kSampleRate + Double(UserDefaults.standard.integer(forKey: "soundDelayMs")) / 1000
     }
 
     func finish() {
-        guard state == .listening, let mic else { return }
+        guard state == .listening, mic != nil || fromKit else { return }
         timer?.invalidate(); timer = nil
         let latency = self.latency
         let endSec = PlayerEngine.nowSec
         player?.pause()
         player?.rewindIfNearEnd()
-        let rec = mic.stop()
-        self.mic = nil
-        PlayerEngine.gameListening = false
-        PlayerEngine.activateSession()
+        let rec = mic?.stop() ?? (samples: [], firstHost: nil, rate: 48_000)
+        mic = nil
+        MidiDrums.shared.onHit = nil
+        if !fromKit {
+            PlayerEngine.gameListening = false
+            PlayerEngine.activateSession()
+        }
         player?.setGains(savedGains)
         state = .scoring
         let timeline = player?.timeline.filter { $0.hostSec >= startedAt - 0.5 } ?? []
-        let drums = self.drums
+        let drums = self.drums, first = startedAt
+        let pads = fromKit ? padHits.map { DrumHit(time: $0.time - first, drum: $0.drum) } : nil
         let stem = self.stem, id = songId, semis = (player?.semitones ?? 0), markers = self.markers
         Task.detached(priority: .userInitiated) {
             let r: Result<GameResult, Error>
-            if let drums {
+            if let drums, let pads {
+                r = pads.isEmpty ? .failure(GameError.msg("No hits came from your kit. Check the cable, then hit a pad under Drum Hero settings."))
+                    : DrumScorer.score(songId: id, chart: drums.chart, level: drums.level, hits: pads, first: first, seconds: endSec - first,
+                                       endHost: endSec, timeline: timeline, latency: latency, markers: markers)
+            } else if let drums {
                 r = DrumScorer.score(songId: id, chart: drums.chart, level: drums.level, mic: rec.samples, micRate: rec.rate,
                                      micFirstHost: rec.firstHost, endHost: endSec, timeline: timeline, latency: latency, markers: markers)
             } else {
@@ -640,7 +679,7 @@ struct GameCard: View {
     @EnvironmentObject var library: Library
     @StateObject private var game = GameController()
     @AppStorage("gameStem") private var stemRaw = Stem.guitar.rawValue
-    @AppStorage("gameOffsetMs") private var offsetMs = 0
+    @AppStorage("soundDelayMs") private var offsetMs = 0
     @State private var hero = false
     var onResult: (GameResult) -> Void
     /// Loop a part of the song to practise it: (from, to) in song frames.
@@ -734,6 +773,7 @@ struct GameResultView: View {
     var onPractice: (Int64, Int64) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confetti = false
+    @State private var corrected = false
 
     private var celebrating: Bool { result.records.contains { $0.celebrates } }
 
@@ -762,7 +802,15 @@ struct GameResultView: View {
                     feel
                     if !result.parts.isEmpty { partsPanel }
                     VStack(alignment: .leading, spacing: 6) {
-                        Stepper("Timing correction: \(offsetMs) ms", value: $offsetMs, in: -300...300, step: 10)
+                        Stepper("Timing correction: \(offsetMs) ms", value: $offsetMs, in: -300...500, step: 10)
+                        if let d = result.delayMs {
+                            Text("The whole take was \(abs(d)) ms \(d > 0 ? "late" : "early"). That's usually a Bluetooth delay and not your playing, so your score leaves it out.")
+                                .font(.subheadline)
+                        }
+                        if let off = result.offsetMs.map({ $0 + (result.delayMs ?? 0) }), abs(off) >= 15, result.hits >= 10 {
+                            Button("Correct it by \(off) ms") { offsetMs = min(500, max(-300, offsetMs + (off / 10) * 10)); corrected = true }
+                                .buttonStyle(.bordered).disabled(corrected)
+                        }
                         Text("If you always land late or early by the same amount, for example with Bluetooth headphones, adjust this so it reads close to 0 ms next time.")
                             .font(.caption).foregroundStyle(.secondary)
                     }

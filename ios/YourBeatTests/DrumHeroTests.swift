@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMIDI
 import XCTest
 @testable import YourBeat
 
@@ -129,6 +130,78 @@ final class DrumHeroTests: XCTestCase {
             show("empty room", none)
             XCTAssertLessThan(none.score, 10)
         } catch let e as GameError { XCTAssertTrue(e.text.contains("couldn't hear you play")) }
+    }
+
+    /// Before the drums come in, a split leaves faint traces of the other instruments in the drum track.
+    func testNoNotesFromFaintLeftovers() {
+        let g = ScoreTests().groove(bpm: 110, bars: 8, start: 0.6), quiet = Int(8 * kSampleRate)
+        let x = g.audio.prefix(quiet).map { $0 * 0.02 } + g.audio
+        let faint = g.hits.filter { $0.t < 7.8 }.map { DrumHit(time: $0.t, drum: $0.drum) }
+        let real = g.hits.map { DrumHit(time: $0.t + 8, drum: $0.drum) }
+        let kept = DrumListener.loudEnough(faint + real, x)
+        XCTAssertGreaterThan(faint.count, 30)
+        XCTAssertEqual(kept.filter { $0.time < 7.9 }.count, 0)
+        XCTAssertEqual(kept.count, real.count)
+        XCTAssertTrue(DrumListener.loudEnough(faint, g.audio.map { $0 * 0.005 }).isEmpty)   // a song without drums
+        XCTAssertGreaterThan(DrumListener.song(x).count, 70)
+    }
+
+    /// Hits from a kit over USB, with the song on a Bluetooth speaker that plays it late.
+    func testKitTakes() throws {
+        let s = try song()
+        defer { try? FileManager.default.removeItem(at: Paths.dir(s.id)) }
+        let chart = try DrumChart.find(s.id, length: GameScorer.songLength(s.id)), end = Double(s.x.count) / kSampleRate
+        let seg = PlayerEngine.PlaySegment(hostSec: 1000, startFrame: 0, leadFrames: 0, rate: 1, loop: nil, stopped: false)
+        func take(_ hits: [DrumHit]) throws -> GameResult {
+            let r = try DrumScorer.score(songId: s.id, chart: chart, level: .full, hits: hits, first: 1000, seconds: end, endHost: 1000 + end,
+                                         timeline: [seg], latency: 0).get()
+            print("drum hero kit take: score \(r.score), hits \(r.hits)/\(r.expected), offset \(r.offsetMs ?? 0) ms, delay \(r.delayMs ?? 0) ms")
+            return r
+        }
+        let good = try take(s.hits.map { DrumHit(time: $0.t, drum: $0.drum) })
+        XCTAssertGreaterThan(good.score, 90)
+        XCTAssertNil(good.delayMs)
+        let late = try take(s.hits.map { DrumHit(time: $0.t + 0.21, drum: $0.drum) })
+        XCTAssertEqual(Double(late.delayMs ?? 0) + Double(late.offsetMs ?? 0), 210, accuracy: 15)
+        XCTAssertGreaterThan(late.score, 85)
+        var rng = ScoreTests.Rng(s: 9)
+        let random = try take((0..<80).map { _ in DrumHit(time: rng.next() * end, drum: [.kick, .snare, .closedHat][Int(rng.next() * 3)]) }.sorted { $0.time < $1.time })
+        XCTAssertLessThan(random.score, 40)
+    }
+
+    func testMidiMessages() {
+        XCTAssertEqual(MidiDrums.noteOn(0x2099_2664)?.note, 38)            // channel 10, snare
+        XCTAssertEqual(MidiDrums.noteOn(0x2099_2664)?.velocity, 100)
+        XCTAssertNil(MidiDrums.noteOn(0x2099_2600))                        // strength 0 is the note's end
+        XCTAssertNil(MidiDrums.noteOn(0x2089_2664))
+        XCTAssertNil(MidiDrums.noteOn(0x20b9_0440))                        // hi-hat pedal position
+        XCTAssertEqual([36, 38, 40, 42, 46, 49, 51, 43].map { MidiDrums.usual($0) }, [.kick, .snare, .snare, .closedHat, .openHat, .crash, .closedHat, .floorTom])
+        XCTAssertNil(MidiDrums.usual(44))
+    }
+
+    /// A made-up kit on this same phone: it has to show up, and its hits have to arrive with their time.
+    @MainActor func testAKitIsFoundAndHeard() async throws {
+        let midi = MidiDrums.shared
+        midi.start()
+        var client = MIDIClientRef(), kit = MIDIEndpointRef()
+        guard MIDIClientCreate("kit test" as CFString, nil, nil, &client) == noErr,
+              MIDISourceCreateWithProtocol(client, "Test Kit" as CFString, ._1_0, &kit) == noErr else { throw XCTSkip("no MIDI on this simulator") }
+        defer { MIDIEndpointDispose(kit); MIDIClientDispose(client) }
+        for _ in 0..<50 where !midi.isConnected { try await Task.sleep(nanoseconds: 100_000_000) }
+        print("drum hero kits: \(midi.kits)")
+        XCTAssertTrue(midi.kits.contains { $0.contains("Test Kit") })
+        var got: [MidiDrums.Hit] = []
+        midi.onHit = { got.append($0) }
+        defer { midi.onHit = nil }
+        let now = mach_absolute_time()
+        var list = MIDIEventList(), word: UInt32 = 0x2099_2664
+        let packet = MIDIEventListInit(&list, ._1_0)
+        _ = MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, packet, now, 1, &word)
+        XCTAssertEqual(MIDIReceivedEventList(kit, &list), noErr)
+        for _ in 0..<30 where got.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertEqual(got.first?.note, 38)
+        XCTAssertEqual(got.first?.host ?? 0, AVAudioTime.seconds(forHostTime: now), accuracy: 0.002)
+        XCTAssertEqual(midi.drum(for: 38), .snare)
     }
 
     /// Listening a few seconds at a time, as during a take.

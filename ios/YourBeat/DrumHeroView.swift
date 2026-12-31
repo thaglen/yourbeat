@@ -38,6 +38,9 @@ struct DrumHeroView: View {
     @State private var notes: [DrumMoment] = []
     @State private var problem: String?
     @State private var showHelp = false
+    @State private var showSettings = false
+    @State private var grid: ScoreGrid?
+    @ObservedObject private var midi = MidiDrums.shared
 
     private static let kick = Color(hex: 0xff7a45)
     private var level: HeroLevel { HeroLevel(rawValue: levelRaw) ?? .full }
@@ -75,7 +78,8 @@ struct DrumHeroView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true; midi.start() }
+        .sheet(isPresented: $showSettings) { DrumHeroSettings(offsetMs: $offsetMs) }
         .onDisappear { PlayerEngine.updateIdleTimer(playing: player.isPlaying) }
         .onChange(of: levelRaw) { _, _ in notes = chart?.moments(level) ?? [] }
         .task { await load() }
@@ -83,7 +87,7 @@ struct DrumHeroView: View {
             GameResultView(result: r, offsetMs: $offsetMs, onPractice: onPractice).onDisappear { onResult(r) }
         }
         .alert("How Drum Hero works", isPresented: $showHelp) { Button("OK", role: .cancel) {} } message: {
-            Text("Hit each drum when its note reaches the bright bar. The wide orange bars are the kick. Round notes are cymbals, and a ring is an open hi-hat.\n\nStart a take to mute the song's drums and get a score. The phone listens through its mic, so put it near your kit and use wired headphones if you can. A note lights up a moment after you hit it.\n\nThe notes are found by listening to the song, so expect a few wrong ones, mostly on toms and fast hi-hats. A ride cymbal shows up as hi-hat.")
+            Text("Hit each drum when its note reaches the bright bar. The wide orange bars are the kick. Round notes are cymbals, and a ring is an open hi-hat.\n\nStart a take to mute the song's drums and get a score. With an electronic kit, plug its USB port into the iPhone and every hit is recognized exactly. Otherwise the phone listens through its mic, so put it near your kit and use headphones if you can.\n\nIf the notes don't line up with what you hear, set the sound delay in the settings.\n\nThe notes are found by listening to the song, so expect a few wrong ones, mostly on toms and fast hi-hats. A ride cymbal shows up as hi-hat.")
         }
     }
 
@@ -94,6 +98,12 @@ struct DrumHeroView: View {
         case .success(let c) where c.moments.isEmpty: problem = "YourBeat couldn't find any drums in this song."
         case .success(let c): chart = c; notes = c.moments(level)
         case .failure(let e): problem = "YourBeat couldn't read the drum part: \(e.localizedDescription)"
+        }
+        if let c = chart, let bpm = song.bpm, bpm > 0, !c.moments.isEmpty {
+            // the bar lines follow the band, which rarely keeps exactly the same tempo for a whole song
+            let ask = ScoreFinder.Request(songId: id, length: length, bpm: bpm, beatsPerBar: song.beatsPerBar, beatOffset: song.beatOffset,
+                                          beatOneIsYours: song.bpmSource == "you")
+            grid = await Task.detached(priority: .utility) { try? ScoreFinder.find(.drums, ask).grid }.value
         }
         if DemoSeed.hero { game.showDemo(notes, at: player.currentFrame) }
     }
@@ -110,7 +120,7 @@ struct DrumHeroView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(song.name).font(.headline).lineLimit(1)
                 let speed = song.state.tempo
-                Text(level.name + (abs(speed - 1) > 0.001 ? " · \(Int((speed * 100).rounded()))% speed" : "")
+                Text(level.name + (midi.isConnected ? " · kit plugged in" : "") + (abs(speed - 1) > 0.001 ? " · \(Int((speed * 100).rounded()))% speed" : "")
                      + (song.bestScores?[level.scoreName].map { " · best \($0)" } ?? ""))
                     .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
             }
@@ -119,16 +129,10 @@ struct DrumHeroView: View {
                 Image(systemName: "questionmark").font(.headline).frame(width: 40, height: 40).background(Circle().fill(.white.opacity(0.12)))
             }
             .accessibilityLabel("How Drum Hero works")
-            Menu {
-                Picker("Notes fall", selection: $ahead) {
-                    Text("Slowly").tag(3.0)
-                    Text("Normally").tag(2.0)
-                    Text("Fast").tag(1.3)
-                }
-                Toggle("Left-handed kit", isOn: $leftHanded)
-            } label: {
+            Button { showSettings = true } label: {
                 Image(systemName: "slider.horizontal.3").font(.headline).frame(width: 40, height: 40).background(Circle().fill(.white.opacity(0.12)))
             }
+            .disabled(busy)
             .accessibilityLabel("Drum Hero settings")
         }
         .padding(.vertical, 8)
@@ -183,7 +187,7 @@ struct DrumHeroView: View {
 
     private var highway: some View {
         let waiting = player.countInLeft
-        let start = player.heardFrame
+        let start = player.heardFrame - (player.isPlaying ? Int64(Double(offsetMs) / 1000 * kSampleRate * player.rate) : 0)
         let judge = game.state == .idle && !DemoSeed.hero ? nil : game.judge
         return Canvas { ctx, size in
             draw(&ctx, size, frame: start - waiting, songFrom: waiting > 0 ? player.currentFrame : nil, judge: judge)
@@ -253,16 +257,15 @@ struct DrumHeroView: View {
             ctx.stroke(p, with: .color(.white.opacity(0.16)), lineWidth: 1)
         }
         // beats and bars
-        if let bpm = song.bpm, bpm > 0 {
-            let beat = 60 / bpm * kSampleRate, bpb = max(1, song.beatsPerBar)
-            let a = Int(((Double(frame - song.beatOffset) + nearest * reach) / beat).rounded(.up)), b = Int(((Double(frame - song.beatOffset) + reach) / beat).rounded(.down))
-            if a <= b {
-                for k in a...b {
-                    let at = z(song.beatOffset + Int64(Double(k) * beat)), bar = ((k % bpb) + bpb) % bpb == 0
-                    var p = Path()
-                    p.move(to: CGPoint(x: road.x(0, at), y: road.y(at))); p.addLine(to: CGPoint(x: road.x(n, at), y: road.y(at)))
-                    ctx.stroke(p, with: .color(.white.opacity(bar ? 0.45 : 0.14)), lineWidth: bar ? 2 : 1)
-                }
+        if let grid {
+            let from = frame + Int64(nearest * reach), to = frame + Int64(reach)
+            var k = grid.beats.partitionIndex { $0 >= from }
+            while k < grid.beats.count, grid.beats[k] <= to {
+                let at = z(grid.beats[k]), bar = ScoreFinder.mod(k - grid.phase, grid.beatsPerBar) == 0
+                var p = Path()
+                p.move(to: CGPoint(x: road.x(0, at), y: road.y(at))); p.addLine(to: CGPoint(x: road.x(n, at), y: road.y(at)))
+                ctx.stroke(p, with: .color(.white.opacity(bar ? 0.45 : 0.14)), lineWidth: bar ? 2 : 1)
+                k += 1
             }
         }
 
