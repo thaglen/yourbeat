@@ -2,12 +2,15 @@ import SwiftUI
 import AVFoundation
 
 extension PlayerEngine {
-    /// The song position you are hearing now: the playing position minus the output delay
-    /// (large with Bluetooth), so on-screen timing lines up with the sound.
-    var audibleFrame: Int64 {
+    /// The song position you are hearing now: the playing position minus what is still inside the speed effect and the
+    /// output delay (large with Bluetooth), so on-screen timing lines up with the sound.
+    var audibleFrame: Int64 { max(0, heardFrame) }
+
+    /// The same, but below 0 in the moment before the start of the song is heard.
+    var heardFrame: Int64 {
         let f = currentFrame
         guard isPlaying else { return f }
-        return max(0, f - Int64(AVAudioSession.sharedInstance().outputLatency * kSampleRate * rate))
+        return f - Int64(PlayerEngine.held(rate: rate) + AVAudioSession.sharedInstance().outputLatency * kSampleRate * rate)
     }
 }
 

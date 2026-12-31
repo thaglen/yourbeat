@@ -183,10 +183,10 @@ struct DrumHeroView: View {
 
     private var highway: some View {
         let waiting = player.countInLeft
-        let start = player.audibleFrame
+        let start = player.heardFrame
         let judge = game.state == .idle && !DemoSeed.hero ? nil : game.judge
         return Canvas { ctx, size in
-            draw(&ctx, size, frame: start - waiting, songFrom: waiting > 0 ? start : nil, judge: judge)
+            draw(&ctx, size, frame: start - waiting, songFrom: waiting > 0 ? player.currentFrame : nil, judge: judge)
         }
         .overlay(alignment: .top) {
             if waiting > 0 {

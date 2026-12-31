@@ -240,8 +240,9 @@ final class GameController: ObservableObject {
 
     /// How long after the song is scheduled your playing along with it reaches the mic.
     private var latency: Double {
-        AVAudioSession.sharedInstance().inputLatency + AVAudioSession.sharedInstance().outputLatency
-            + Double(UserDefaults.standard.integer(forKey: "gameOffsetMs")) / 1000
+        let rate = player?.rate ?? 1
+        return AVAudioSession.sharedInstance().inputLatency + AVAudioSession.sharedInstance().outputLatency
+            + PlayerEngine.held(rate: rate) / rate / kSampleRate + Double(UserDefaults.standard.integer(forKey: "gameOffsetMs")) / 1000
     }
 
     func finish() {
