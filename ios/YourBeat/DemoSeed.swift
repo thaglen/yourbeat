@@ -8,6 +8,7 @@ enum DemoSeed {
 
     static var karaoke: Bool { ProcessInfo.processInfo.arguments.contains("-YBKaraoke") }
     static var beat: Bool { ProcessInfo.processInfo.arguments.contains("-YBBeat") }
+    static var hero: Bool { ProcessInfo.processInfo.arguments.contains("-YBHero") }
     /// -YBBass, -YBGuitar and -YBDrums open a made-up part as tab and sheet music.
     static var score: ScorePart? { ScorePart.allCases.first { ProcessInfo.processInfo.arguments.contains("-YB\($0.name)") } }
 
@@ -53,6 +54,9 @@ enum DemoSeed {
             if k == 0, s.separated {
                 scoreGrid.save(id)
                 for p in ScorePart.allCases { chart(p).save(id, p) }
+                DrumChart(moments: DrumChart.group(chart(.drums).notes.compactMap { n in
+                    Drum(rawValue: n.midi).map { DrumHit(time: Double(n.start) * 0.125, drum: $0) }
+                })).save(id)
             }
         }
     }

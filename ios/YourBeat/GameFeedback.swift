@@ -29,9 +29,9 @@ struct GameRecord: Identifiable, Hashable {
 enum GameFeedback {
     /// Compares a take with the earlier takes on this song (`songTakes`) and on every song (`allTakes`), same instrument.
     static func records(for r: GameResult, songTakes: [GameTake], allTakes: [GameTake], bestScore: Int?) -> [GameRecord] {
-        let inst = r.stem.name.lowercased()
-        let mine = songTakes.filter { $0.stem == r.stem.name }
-        let everywhere = allTakes.filter { $0.stem == r.stem.name }
+        let inst = r.label.lowercased()
+        let mine = songTakes.filter { $0.stem == r.label }
+        let everywhere = allTakes.filter { $0.stem == r.label }
         var out: [GameRecord] = []
         if mine.isEmpty {
             out.append(GameRecord(kind: .firstTake, title: "First \(inst) take on this song",
@@ -63,7 +63,7 @@ enum GameFeedback {
         // first take today that extends a run of days
         let cal = Calendar.current
         if !everywhere.contains(where: { cal.isDateInToday($0.date) }) {
-            let days = Scores.streak(everywhere + [GameTake(date: Date(), stem: r.stem.name, score: r.score, timing: r.timing, notes: r.notes)])
+            let days = Scores.streak(everywhere + [GameTake(date: Date(), stem: r.label, score: r.score, timing: r.timing, notes: r.notes)])
             if days >= 2 {
                 out.append(GameRecord(kind: .dayStreak, title: "\(days) days in a row", detail: "You've played \(inst) every day for \(days) days. Keep it going!"))
             }

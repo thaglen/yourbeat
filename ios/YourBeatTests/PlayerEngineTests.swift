@@ -143,6 +143,49 @@ final class PlayerEngineTests: XCTestCase {
         return p
     }
 
+    /// What's shown has to match what's heard: a click has to come out when the player says its frame is heard.
+    func testScreenAndSoundAgree() throws {
+        let clicks = FileManager.default.temporaryDirectory.appendingPathComponent("clicks-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: clicks) }
+        let n = Int(6 * kSampleRate), every = Int(kSampleRate)
+        do {
+            let f = try AVAudioFile(forWriting: clicks, settings: audioSettings(for: clicks), commonFormat: .pcmFormatFloat32, interleaved: false)
+            let b = AVAudioPCMBuffer(pcmFormat: floatStereo, frameCapacity: AVAudioFrameCount(n))!
+            b.frameLength = AVAudioFrameCount(n)
+            for i in 0..<n {
+                let k = i % every, v = i >= every && k < 400 ? Float(sin(Double(k) * 0.3) * exp(-Double(k) / 80)) : 0
+                b.floatChannelData![0][i] = v; b.floatChannelData![1][i] = v
+            }
+            try f.write(from: b)
+        }
+        for rate in [1.0, 0.75, 0.5, 1.25] {
+            let p = PlayerEngine(offline: true)
+            p.load(trackURLs: Array(repeating: clicks, count: 6), clickURL: nil, length: Int64(n))
+            p.setTempo(rate)
+            p.setGains([1, 0, 0, 0, 0, 0])
+            p.play(countIn: nil)
+            var out: [(level: Float, frame: Int64)] = []
+            for _ in 0..<Int(4.5 * kSampleRate / rate / 256) {
+                let x = try render(p, frames: 256, block: 256)
+                out.append((x.map(abs).max() ?? 0, p.currentFrame))
+            }
+            let loud = out.map(\.level).max() ?? 0
+            var held: [Double] = []
+            for c in 1...4 {
+                // each click, loudest in the second around where it should be
+                let around = out.filter { abs(Double($0.frame) - Double(c * every)) < Double(every) * 0.45 }
+                if let top = around.map(\.level).max(), top > loud * 0.3, let at = around.first(where: { $0.level > top * 0.5 }) {
+                    held.append(Double(at.frame) - Double(c * every))
+                }
+            }
+            let unit = AVAudioUnitTimePitch(); unit.overlap = 8; unit.rate = Float(rate)
+            let mean = held.reduce(0, +) / Double(max(1, held.count)), want = PlayerEngine.held(rate: rate)
+            print("player test: speed \(rate): heard \(held.map { Int($0) }) frames behind, expected \(Int(want)); the effect says \(unit.auAudioUnit.latency * 1000) ms")
+            XCTAssertGreaterThanOrEqual(held.count, 3)
+            XCTAssertEqual(mean, want, accuracy: 0.015 * kSampleRate)
+        }
+    }
+
     /// Muting used to change the sound only after about 0.1 s, because the speed effect came after the volume.
     func testMuteAndUnmuteAreHeardAtOnce() throws {
         for rate in [1.0, 0.7] {

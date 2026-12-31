@@ -395,6 +395,18 @@ final class PlayerEngine: ObservableObject {
         return position < leadFrames
     }
 
+    /// Song frames that sit inside the speed effect: read from the song already, but not heard yet. At normal speed that
+    /// is 93 ms, so whatever is shown or judged in time with the music has to take it into account.
+    nonisolated static func held(rate: Double) -> Double { 2048 * (1 + rate) }
+
+    var loopRange: (a: Int64, b: Int64)? { loop }
+
+    /// How much of the count-in is left, as frames of the song. 0 once the song plays.
+    var countInLeft: Int64 {
+        guard isPlaying, leadFrames > 0, let position = tracks.first?.position else { return 0 }
+        return max(0, leadFrames - position)
+    }
+
     func play(countIn: (beats: Int, bpm: Double, beatsPerBar: Int)?) {
         guard !tracks.isEmpty, !isPlaying else { return }
         var from = PlayerEngine.startPoint(pausedFrame, end: playableEnd)
