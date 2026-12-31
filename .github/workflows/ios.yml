@@ -165,7 +165,8 @@ jobs:
           done
   publish-test:
     # branch builds go to their own page once every test has passed; "latest-ios" stays the build from main
-    if: startsWith(github.ref, 'refs/heads/claude/')
+    # (a run started by hand only tests)
+    if: startsWith(github.ref, 'refs/heads/claude/') && github.event_name == 'push'
     needs: [build, test]
     runs-on: ubuntu-latest
     steps:
