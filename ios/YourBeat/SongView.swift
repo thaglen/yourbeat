@@ -4,6 +4,7 @@ import UIKit
 struct SongView: View {
     let songId: String
     @EnvironmentObject var library: Library
+    @ObservedObject private var premium = Premium.shared
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
     @State private var deleted = false
@@ -40,6 +41,9 @@ struct SongView: View {
                             Text(c).font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
                         }
+                        if isLocked(song) {
+                            PremiumCard(song: song)
+                        } else {
                         stageButtons(song)
                         if !song.separated || splitting { splitCard(song) }
                         if song.separated && !splitting { mixer(song) }
@@ -67,6 +71,7 @@ struct SongView: View {
                         loopMarkers(song)
                         metronome(song)
                         mixes(song)
+                        }
                         songActions(song)
                     }
                     .padding(.horizontal, 14)
@@ -82,6 +87,7 @@ struct SongView: View {
             }
         }
         .onAppear(perform: setup)
+        .onChange(of: premium.status) { _, _ in if let s = song { applyAll(s) } }   // bought or ended while this song is open
         .onDisappear { player.pause(); if !deleted, let s = song { library.save(s) } }
         .alert("YourBeat", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } })) {
             Button("OK", role: .cancel) {}
@@ -140,7 +146,13 @@ struct SongView: View {
         applyAll(s)
     }
 
-    private func applyAll(_ s: Song) {
+    /// A song of your own without YourBeat Premium: it plays as recorded, and the practice tools are closed.
+    /// A split that is already running finishes.
+    private func isLocked(_ s: Song) -> Bool { premium.locks(s) && !splitting }
+
+    private func applyAll(_ saved: Song) {
+        var s = saved
+        if isLocked(s) { s.state = MixState() }
         player.setGains(s.state.gains)
         player.setTempo(s.state.tempo)
         player.setSemitones(s.state.semis)
@@ -169,7 +181,14 @@ struct SongView: View {
 
     // MARK: - transport
 
-    private func transport(_ s: Song) -> some View {
+    private func transport(_ saved: Song) -> some View {
+        let locked = isLocked(saved)
+        var s = saved
+        if locked { s.state = MixState() }
+        return transportBody(s, locked: locked)
+    }
+
+    private func transportBody(_ s: Song, locked: Bool) -> some View {
         VStack(spacing: 8) {
             TimelineView(.animation(minimumInterval: 1 / 30, paused: !player.isPlaying)) { _ in
                 let frame = player.currentFrame
@@ -210,14 +229,14 @@ struct SongView: View {
                         .foregroundStyle(.black)
                 }
                 roundButton("goforward.5") { player.seek(to: player.currentFrame + Int64(5 * kSampleRate)) }
-                Button {
+                if !locked { Button {
                     update { $0.state.countIn = $0.state.countIn > 0 ? 0 : 4 }
                 } label: {
                     Text(s.state.countIn > 0 ? "\(s.state.countIn) ♩" : "Count")
                         .font(.subheadline.bold()).frame(width: 54, height: 44)
                         .background(RoundedRectangle(cornerRadius: 10).fill(s.state.countIn > 0 ? Color.accentOrange : Color.panel))
                         .foregroundStyle(s.state.countIn > 0 ? .black : .primary)
-                }
+                } }
             }
         }
         .padding(.top, 6)
@@ -695,7 +714,7 @@ struct SongView: View {
             OtherAudioPicker()
             HStack {
                 Button("Rename") { newName = s.name; renaming = true }
-                if s.separated {
+                if s.separated && !isLocked(s) {
                     Button("Export stem pack") {
                         Task.detached {
                             do {

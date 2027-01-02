@@ -6,13 +6,15 @@ import MediaPlayer
 struct YourBeatApp: App {
     @StateObject private var library = Library()
     @AppStorage("theme") private var theme = "dark"
+    @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
             LibraryView()
                 .environmentObject(library)
                 .preferredColorScheme(theme == "light" ? .light : theme == "system" ? nil : .dark)
                 .tint(Color(hex: 0xff7a45))
-                .onAppear { PlayerEngine.activateSession() }
+                .onAppear { PlayerEngine.activateSession(); Premium.shared.start() }
+                .onChange(of: phase) { _, now in if now == .active { Task { await Premium.shared.refresh() } } }   // it may have ended meanwhile
         }
     }
 }
@@ -684,6 +686,7 @@ struct SettingsView: View {
     @AppStorage("theme") private var theme = "dark"
     var body: some View {
         Form {
+            PremiumSection()
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
                     Text("Dark stage").tag("dark")

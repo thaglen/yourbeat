@@ -48,7 +48,9 @@ jobs:
       - name: Build (unsigned, for sideloading)
         working-directory: ios
         run: |
+          # SIDELOAD: these builds can't buy a subscription, so they don't ask for one (Premium.swift). Never set it in ios-release.yml.
           xcodebuild -project YourBeat.xcodeproj -scheme YourBeat -configuration Release \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) SIDELOAD' \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 \
             || (grep -E "error:|fatal" build.log | sort -u | head -80; grep -oE '"_[A-Za-z0-9_]+", referenced' build.log | sort -u | head -200; tail -40 build.log; exit 1)
@@ -147,6 +149,13 @@ jobs:
         working-directory: ios
         run: |
           grep -E "Test Case|split of|stem energy|Executed|peak memory|available memory|game |player test|player: |bass test|drum hero|demo song|tempo from|tempo test|whisper |cohere |chords found|compressed:|lyrics prep|lyrics harmonize" test.log | grep -v "started\." | head -150
+      - name: Picture of the subscription plans
+        if: always() && matrix.part == 'everything else'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plans-picture
+          path: /tmp/yourbeat-plans.png
+          if-no-files-found: warn
       - name: Why it crashed
         if: failure()
         run: |

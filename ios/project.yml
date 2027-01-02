@@ -57,7 +57,11 @@ targets:
   YourBeatTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [YourBeatTests]
+    sources:
+      - path: YourBeatTests
+        excludes: ["*.storekit"]
+      - path: YourBeatTests/Premium.storekit   # the local test store for PremiumTests
+        buildPhase: resources
     dependencies:
       - target: YourBeat
     settings:
